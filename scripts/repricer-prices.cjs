@@ -1,4 +1,7 @@
-// ЦЕНЫ В ВЫГРУЗКЕ РЕПРАЙСЕРА (Indeepa) ПО ОПТОВОЙ — ЦЕНА-11, 17.11.2026.
+// ЦЕНЫ В ВЫГРУЗКЕ РЕПРАЙСЕРА (Indeepa) ПО ОПТОВОЙ.
+// С 30.11.2026 — ЦЕНА-14: передать --policy <локальный JSON> с wbDiscountByCode,
+// ozMinDiscount=0.73, priceDecimals=2 и costByCode. Политику готовят из согласованных
+// габаритов, категорий и исключений. Без --policy сохранён исторический режим ЦЕНА-11.
 //
 // От оптовой цены W (файл продавца «Оптовые цены»: колонки «Код», «Оптовая цена»):
 //   ВБ   — «Цена до скидки (настр.) (PriceBeforeDiscount)» = 4·W · «Мин. цена, ₽ (MinPrice)» = 1,2·W (скидка 70%)
@@ -23,7 +26,7 @@ const CFB = XLSX.CFB;
 
 const argv = process.argv.slice(2);
 const RECORD = argv.includes('--record'); const dIdx = argv.indexOf('--date'); const REC_DATE = dIdx >= 0 ? argv[dIdx + 1] : new Date().toISOString().slice(0, 10);
-const [optFile, srcFile, outDirArg] = argv.filter((a, i) => !a.startsWith('--') && argv[i - 1] !== '--date' && argv[i - 1] !== '--tag' && argv[i - 1] !== '--enable');
+const [optFile, srcFile, outDirArg] = argv.filter((a, i) => !a.startsWith('--') && argv[i - 1] !== '--date' && argv[i - 1] !== '--tag' && argv[i - 1] !== '--enable' && argv[i - 1] !== '--policy');
 if (!optFile || !srcFile) { console.error('usage: node scripts/repricer-prices.cjs <оптовые.xlsx> <выгрузка репрайсера.xlsx> [папка]'); process.exit(1); }
 const outDir = outDirArg || path.dirname(srcFile);
 const S = v => (v == null ? '' : ('' + v)).replace(/\s/g, '');
@@ -34,6 +37,21 @@ const TAG = (() => { const i = argv.indexOf('--tag'); return i >= 0 ? '_' + argv
    ИСКЛЮЧЕНИЕ ВБ (продавец 17.11, вечер): минимальная — скидка 65% (1,4 × оптовая) у товаров с большой логистикой на ВБ —
    «накинул на минимальную цену, чтобы нивелировать возвраты КГТ».
    Ozon: цена до скидки = 4 × оптовая; базовая — 60% у ВСЕХ (продавец 17.11, вечер); минимальную Ozon НЕ трогаем. */
+const policyIndex = argv.indexOf('--policy');
+const policy = policyIndex >= 0 ? JSON.parse(fs.readFileSync(argv[policyIndex + 1], 'utf8')) : null;
+if (policy) {
+  if (!policy.ruleId || !policy.wbDiscountByCode || !(policy.ozMinDiscount >= 0 && policy.ozMinDiscount < 1)
+      || !Number.isInteger(policy.priceDecimals) || policy.priceDecimals < 0 || policy.priceDecimals > 2) {
+    throw new Error('Некорректная политика цен');
+  }
+}
+const wbDiscount = key => {
+  if (!policy) return WB_MIN_DISC_BY_CODE[key] || WB_MIN_DISC;
+  const discount = policy.wbDiscountByCode[key];
+  if (!(discount >= 0 && discount < 1)) throw new Error('Не задана скидка ВБ для ' + key);
+  return discount;
+};
+
 const LIST_K = 4, WB_MIN_DISC = 0.70, WB_BASE_DISC = 0.60, OZ_BASE_DISC = 0.60;
 // 17.11 вечер, после разбора логистики по факту ВБ — ещё 487163, 487164, 487165 («тоже повышай тогда до 65%»)
 const WB_MIN_DISC_BY_CODE = { '512189': 0.65, '512187': 0.65, '501432': 0.65, '487189': 0.65, '487187': 0.65, '487188': 0.65, '487190': 0.65,
@@ -56,14 +74,20 @@ const col = code => H.findIndex(h => h.includes('(' + code + ')'));
 let MP, iKey, targets;
 if (col('SupplierArticle') >= 0 && col('PriceBeforeDiscount') >= 0) {
   MP = 'ВБ'; iKey = col('SupplierArticle');
-  targets = [['PriceBeforeDiscount', (w) => LIST_K * w], ['MinPrice', (w, k) => LIST_K * w * (1 - (WB_MIN_DISC_BY_CODE[k] || WB_MIN_DISC))], ['MaxPrice', (w) => LIST_K * w * (1 - WB_BASE_DISC)]];
+  targets = [['PriceBeforeDiscount', (w) => LIST_K * w], ['MinPrice', (w, k) => LIST_K * w * (1 - wbDiscount(k))], ['MaxPrice', (w) => LIST_K * w * (1 - WB_BASE_DISC)]];
 } else if (col('OfferId') >= 0 && col('MaxMarginAmount') >= 0) {
   MP = 'Ozon'; iKey = col('OfferId');
   targets = [['MaxMarginAmount', (w) => LIST_K * w], ['MaxPrice', (w) => LIST_K * w * (1 - OZ_BASE_DISC)]];
 } else throw new Error('не узнал выгрузку: нет колонок ВБ (SupplierArticle/PriceBeforeDiscount) и Ozon (OfferId/MaxMarginAmount)');
+if (MP === 'Ozon' && policy) targets.push(['RecommendedRetailPrice', w => LIST_K * w * (1 - policy.ozMinDiscount)]);
+if (policy && policy.costByCode) targets.push(['CostPrice', (w, key) => {
+  const cost = policy.costByCode[key];
+  if (!(cost > 0)) throw new Error('Не задана себестоимость для ' + key);
+  return cost;
+}]);
 targets = targets.map(([code, f]) => { const i = col(code); if (i < 0) throw new Error('нет колонки (' + code + ')'); return { code, i, f, name: H[i] }; });
 // целые рубли: оптовые кратны 10 → 1,2·W и 1,6·W целые; иначе — отказ (продавец: цена должна быть «круглой»)
-const round = v => { const r = Math.round(v); if (Math.abs(r - v) > 1e-9) throw new Error('не целая цена ' + v + ' — оптовая не кратна 5?'); return r; };
+const round = v => { if (policy) return Math.round((v + Number.EPSILON) * 10 ** policy.priceDecimals) / 10 ** policy.priceDecimals; const r = Math.round(v); if (Math.abs(r - v) > 1e-9) throw new Error('не целая цена ' + v + ' — оптовая не кратна 5?'); return r; };
 
 const changes = [];   // {row (1-based, как в Excel), ci, was, now, key}
 let rowsWith = 0, rowsWithout = 0;
@@ -99,10 +123,10 @@ if (EN) { const iF = MP === 'ВБ' ? col('Disabled') : col('Reprice'), want = MP
     if (S(r[iF]) !== String(want)) { const c = { row: k + 2, ci: iF, was: r[iF], now: want, key, col: H[iF] }; flagCh.push(c); changes.push(c); } });
   [...EN].filter(k => !seen.has(k)).forEach(k => flagNote.push(k + ': --enable — строки нет в выгрузке')); }
 
-// проверка Ozon: минимальная (её не трогаем) не должна оказаться выше новой базовой
+// Проверка Ozon: новая минимальная из политики (или прежняя без политики) не выше базовой.
 if (MP === 'Ozon') { const iMin = col('RecommendedRetailPrice'), iMax = col('MaxPrice'); const bad = [];
   rows.slice(1).forEach(r => { const key = S(r[iKey]); const w = W[key]; if (!w) return; const base = round(LIST_K * w * (1 - OZ_BASE_DISC));
-    if (+r[iMin] > base) bad.push(key + ' мин ' + r[iMin] + ' > базовой ' + base); });
+    if ((policy ? round(LIST_K * w * (1 - policy.ozMinDiscount)) : +r[iMin]) > base) bad.push(key + ' мин ' + r[iMin] + ' > базовой ' + base); });
   if (bad.length) console.log('  ⚠ Ozon: минимальная выше новой базовой (репрайсеру не во что ходить) — ' + bad.length + ': ' + bad.slice(0, 15).join(' · ')); }
 
 // 3) правка XML листа
@@ -159,7 +183,7 @@ const touched = [...new Set(changes.map(c => c.row))];
 touched.forEach(rw => { const r = rows[rw - 1]; const key = S(r[iKey]); const w = W[key];
   const o = { 'Код 1С': +key || key, 'Оптовая, ₽': w };
   targets.forEach(t => { const short = t.name.replace(/\s*\([^)]*\)\s*$/, '').trim(); const was = r[t.i];
-    o[short + ' — было'] = was === '' ? 'пусто' : Math.round(+was * 100) / 100; o[short + ' — стало'] = round(t.f(w, key)); });
+    o[short + ' — было'] = was === '' ? 'пусто' : Math.round(+was * 100) / 100; o[short + ' — стало'] = w ? round(t.f(w, key)) : o[short + ' — было']; });
   rep.push(o); });
 rep.sort((a, b) => String(a['Код 1С']).localeCompare(String(b['Код 1С'])));
 const repFile = path.join(outDir, `${MP}_цены_было_стало_${dt}${TAG}.xlsx`);
@@ -179,7 +203,7 @@ if (RECORD) {
   const txt = fs.readFileSync(dataFile, 'utf8'); const ctx = {}; vm.createContext(ctx);
   vm.runInContext(txt + '\nglobalThis.__RD=REAL_DATA;', ctx); const RD = ctx.__RD;
   RD.meta = RD.meta || {}; RD.meta.priceChanges = RD.meta.priceChanges || {};
-  const rec = RD.meta.priceChanges[REC_DATE] || (RD.meta.priceChanges[REC_DATE] = { date: REC_DATE, rule: 'ЦЕНА-11', createdAt: new Date().toISOString() });
+  const rec = RD.meta.priceChanges[REC_DATE] || (RD.meta.priceChanges[REC_DATE] = { date: REC_DATE, rule: policy ? policy.ruleId : 'ЦЕНА-11', createdAt: new Date().toISOString() });
   const num = v => (v === '' || v == null) ? null : Math.round(+v * 100) / 100;
   const byCode = {};
   rows.slice(1).forEach(r => { const key = S(r[iKey]); const w = W[key]; if (!w) return;

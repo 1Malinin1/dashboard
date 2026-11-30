@@ -42,7 +42,8 @@ const wb = XLSX.read(fs.readFileSync(file), { type: 'buffer', cellStyles: false,
 const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
 const H = (rows[0] || []).map(x => S(x).toLowerCase());
 const iKey = H.findIndex(h => /^код$|код поставщика|артикул|^sku$/.test(h));
-const iCost = H.findIndex(h => /себестоим|цена|cost/.test(h));
+let iCost = H.findIndex(h => /себе?стоим|cost/.test(h));
+if (iCost < 0) iCost = H.findIndex(h => /цена/.test(h));
 if (iKey < 0 || iCost < 0) { console.error('не нашёл колонки ключа/себестоимости (шапка: ' + H.join(' | ') + ')'); process.exit(1); }
 console.log('лист «' + wb.SheetNames[0] + '» · ключ: «' + rows[0][iKey] + '» · цена: «' + rows[0][iCost] + '»');
 

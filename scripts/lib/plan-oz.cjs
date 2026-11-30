@@ -4,7 +4,7 @@
 // Товар Ozon = остаток Ozon (+ в пути) + свои склады (+ партии × share). С 19.11.2026 (ЗАП-26) ВБ НЕ вычитаем: общий запас до партии —
 // в приоритете Ozon (там лучше маржа), ВБ получает остаток (это и считает план ВБ на сайте). До 19.11 вычиталась недостача ВБ.
 // Цель — самое жёсткое из «не кончиться до прихода каждой партии» и «дожить до H дней со всеми партиями»; план = цель ÷ выкуп,
-// целое ≥ 1. Нет товара вовсе — o.nodata (10). По марже план НЕ подменяем (ЗАП-24).
+// целое ≥ 10. Нет товара вовсе — o.nodata (10). По марже план НЕ подменяем (ЗАП-24).
 'use strict';
 function planOz(r, o){
   const H=o.H||180, share=o.share==null? 0.65 : o.share, wbOwn=(r.stockWb||0)+(r.wbShip!=null? r.wbShip : (r.wbTr||0));
@@ -19,7 +19,7 @@ function planOz(r, o){
   sup.forEach(x=>{ const v=baseAt(x.t,cum); if(v.base/x.t<best){ best=v.base/x.t; bind=x; bb=v; } cum+=x.q; });
   const vEnd=baseAt(H,cum); if(vEnd.base/H<=best){ best=vEnd.base/H; bind=null; bb=vEnd; }
   const raw=best/(o.bo||0.8);
-  return {J:Math.max(1,Math.round(raw)), raw, base:bb.base, take:bb.take, bind, hz:bind? bind.t : H, noGoods:false,
+  return {J:Math.max(10,Math.round(raw)), raw, base:bb.base, take:bb.take, bind, hz:bind? bind.t : H, noGoods:false,
     src: bind? 'не кончиться до партии через '+bind.t+' дн' : (sup.length? 'товар и партии — на '+H+' дн' : 'товар на '+H+' дн: партий нет')};
 }
 module.exports={planOz};

@@ -2164,8 +2164,8 @@
 
 <!-- ОБЩИЕ РАСЧЁТЫ — один файл и для сайта, и для scripts/*.cjs (30.10.2026, «тихие ошибки»). ?v= ставит
      scripts/stamp-build.cjs (git-хук) по содержимому файла: изменился расчёт — меняется адрес и build страницы. -->
-<script src="calc/ozon-fin.js?v=79276e1bd0"></script>
-<script src="calc/resupply.js?v=46302acfce"></script>
+<script src="calc/ozon-fin.js?v=2148207852"></script>
+<script src="calc/resupply.js?v=9719e5b7b3"></script>
 <script>
 /* =========================================================================
    ФОРМАТ ЧИСЕЛ
@@ -7032,15 +7032,14 @@ const PROD_MP_LOW=30;   // партия пришла к вам, а на площ
    (середина 30–40%). Сам заказ считается только на продажи ВБ + Ozon — динамики розницы нет, её часть продавец
    добавляет сам. */
 const PROD_MP_SHARE=0.65;
-/* НОВИНКИ — СТАРТОВЫЙ ПЛАН 15 (ЗАП-27 от 20.11.2026; ЗАП-28 — уточнение продавца в тот же день). ЗАП-27: «давай все таки начнем у всех
-   новых товаров с динамикой в 15, дальше смотрим… понять, сколько и какого товара нужно закупить, чтобы продавать с маржой 15–20% на ВБ».
+/* НОВИНКИ — минимум плана 10, как для остальных товаров (ЗАП-29 от 30.11.2026). Определение новинки сохраняется из ЗАП-28.
    ЗАП-28: «новинка в первую очередь это товар, у которого не было заказов. Дальше смотрим на товар как на новинку в разрезе каждого из
    маркетплейсов: как только начались продажи — начинаем отсчёт, смотрим на 30 дней, анализируем среднее кол-во продаж, динамику, и дальше
    предполагаем, сколько товара нужно и нужно ли вообще». Поэтому НОВИНКА НА ПЛОЩАДКЕ = на этой площадке заказов ещё не было или первый
-   заказ на ней не раньше NEW_DAYS (30) дней до последнего дня её ряда заказов. План новинки на площадке = max(15, расчёт). Через 30 дней —
+   заказ на ней не раньше NEW_DAYS (30) дней до последнего дня её ряда заказов. План новинки на площадке = max(10, расчёт). Через 30 дней —
    вердикт в понедельничном разборе (ЗАП-25) и план по решению. ТА ЖЕ ЛОГИКА: scripts/repricer-plan.cjs (Ozon), repricer-plan-check.cjs,
    plan-review.cjs. До ЗАП-28 (20.11, утро): первый заказ на любой площадке, 120 дней. */
-const NEW_PLAN_MIN=15, NEW_DAYS=30;
+const NEW_PLAN_MIN=10, NEW_DAYS=30;
 let _srNewCache=null;
 function srIsNew(sup, mp){
   if(!_srNewCache){ const s2={}; (RD.catalog||[]).forEach(c=>{ s2[c.sku]=(""+(c.supplierCode||"")).trim(); });
@@ -7387,9 +7386,9 @@ function srDecorate(rows){
        Это число пишет в выгрузку Indeepa scripts/repricer-plan.cjs. */
     /* Нет товара (на ВБ, в пути и на складах — `nostock`; или вовсе ни товара, ни продаж — `none`) — план не считаем: в файл уйдёт
        прежнее «нет товара — 10» (repricer-plan.cjs), иначе 68 пустых кодов получили бы 1. */
-    let planRep = (targetOrders!=null && verdict!=="nostock" && verdict!=="none")? Math.max(1, Math.round(targetOrders)) : null, planNote="";
+    let planRep = (targetOrders!=null && verdict!=="nostock" && verdict!=="none")? Math.max(10, Math.round(targetOrders)) : null, planNote="";
     const isNew=srIsNew(r.sup,"wb"), isNewOz=srIsNew(r.sup,"ozon");
-    if(isNew && (planRep==null || planRep<NEW_PLAN_MIN)){ planRep=NEW_PLAN_MIN; planNote="новинка — старт "+NEW_PLAN_MIN+" (ЗАП-27)"; }
+    if(isNew && (planRep==null || planRep<NEW_PLAN_MIN)){ planRep=NEW_PLAN_MIN; planNote="новинка — старт "+NEW_PLAN_MIN+" (ЗАП-29)"; }
     const repQ = planRep? (r.ordWb||0)/planRep : null;
     const repAct = repQ==null? null : (repQ<SR_REP_LO? "down" : repQ>SR_REP_HI? "up" : "hold");
     return {...r, hz, hzSrc, sd, ozTake, wbAvail, target, tgtSrc, targetOrders, boWb, ratio, verdict, planRep, planNote, repAct, mgWb:mg, isNew, isNewOz,

@@ -42,7 +42,7 @@ async function dump(){
   const D=await dump(); const by={}; D.rows.forEach(r=>by[r.sup]=r);
   const hist=(D.bo&&D.bo.history)||[], lb=hist[hist.length-1]||{};
   const ozPlanNow=r=>{ const J=planOz(r,{share:D.share,H:D.H,bo:(r.ordOz>0&&r.spdOz>0)? r.spdOz/r.ordOz : ((lb.bySku||{})[r.sup]||lb.all||0.8),nodata:10}).J;
-    return r.isNewOz? Math.max(15,J) : J; };   // ЗАП-27/28: новинка на Ozon — не ниже 15
+    return Math.max(10,J); };   // ЗАП-29: минимум 10 для всех товаров по решению 30.11.2026
   const sumSup=r=>(r.supplies||[]).reduce((a,x)=>a+(x.q||0),0);
   if(INIT){
     PS.base={}; Object.keys(Object.assign({},PS.wb,PS.oz)).forEach(c=>{ const r=by[c]; if(!r) return;
