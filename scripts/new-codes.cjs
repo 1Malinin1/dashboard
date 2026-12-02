@@ -62,7 +62,7 @@ function save(){
      (index.html) и `ozon-finance.cjs`. Как только появится карточка ВБ,
      `add-catalog-cards.cjs` переносит цену в каталог и чистит запись отсюда. */
   const cb=Object.assign({}, RD.meta.costBySup||{});
-  list.forEach(it=>{ if(it.cost!=null) cb[it.code]={cost:it.cost, from:null,
+  list.forEach(it=>{ if(it.cost!=null && cb[it.code]?.cost!==it.cost) cb[it.code]={cost:it.cost, from:null,
     setAt:it.costAt||today, note:'со слов продавца, карточки ВБ ещё нет'}; });
   if(Object.keys(cb).length) RD.meta.costBySup=cb;
   RD.meta.newCodes={items:list, updatedAt:today,

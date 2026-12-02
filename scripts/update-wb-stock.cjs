@@ -41,7 +41,11 @@ const iWB=H.indexOf('Артикул WB'), iSup=H.indexOf('Артикул про�
    Замер 27.08: «Всего находится» 107 680 шт против 41 228 в «Склад WB РФ»; прирост «Всего» с 24.08
    (54 138 шт) целиком лёг в сгоревшие склады — то есть это фантом, а не приёмка.
    Поэтому «Всего находится» НЕ БЕРЁМ, а если он в файле есть — громко говорим, что пропустили. */
-const iRF=H.findIndex(h=>/^склад wb рф/i.test(h));
+const rfTotal=H.findIndex(h=>/^склад wb рф$/i.test(h.trim()));
+// В декабрьском формате ВБ разбил живой остаток РФ на округа. СГТ идёт отдельно.
+const rfDistricts=H.map((h,i)=>/^склад wb рф (?:ДФО|СФО|УФО|СКФО|ЮФО|СЗФО|ПФО|ЦФО)$/i.test(h.trim())?i:-1).filter(i=>i>=0);
+const rfColumns=rfTotal>=0?[rfTotal]:rfDistricts;
+const iRF=rfColumns[0]??-1;
 const iAll=H.findIndex(h=>/всего наход/i.test(h));
 const iXway=H.findIndex(h=>/текущий остаток/i.test(h));
 const iStock=iRF>=0? iRF : (iAll>=0? iAll : iXway);
@@ -64,7 +68,7 @@ const repByWB={}, repBySup={}, altByWB={}; let repRows=0, repTotal=0;
 for(let i=hr+1;i<rows.length;i++){ const r=rows[i];
   const sku=(''+(r[iWB]||'')).trim(), sup=(''+(iSup>=0?r[iSup]:'')||'').trim();
   if(!/^\d+$/.test(sku) && !sup) continue;
-  const s=num(r[iStock])+iLive.reduce((a,i)=>a+num(r[i]),0);
+  const s=(iRF>=0?rfColumns:[iStock]).reduce((a,i)=>a+num(r[i]),0)+iLive.reduce((a,i)=>a+num(r[i]),0);
   if(/^\d+$/.test(sku)){ repByWB[sku]=(repByWB[sku]||0)+s;
     if(skippedAll) altByWB[sku]=(altByWB[sku]||0)+num(r[iAll]); }
   if(sup){ repBySup[sup]=(repBySup[sup]||0)+s; }

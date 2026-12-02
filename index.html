@@ -2164,8 +2164,8 @@
 
 <!-- ОБЩИЕ РАСЧЁТЫ — один файл и для сайта, и для scripts/*.cjs (30.10.2026, «тихие ошибки»). ?v= ставит
      scripts/stamp-build.cjs (git-хук) по содержимому файла: изменился расчёт — меняется адрес и build страницы. -->
-<script src="calc/ozon-fin.js?v=2148207852"></script>
-<script src="calc/resupply.js?v=9719e5b7b3"></script>
+<script src="calc/ozon-fin.js?v=ad42ff678d"></script>
+<script src="calc/resupply.js?v=52a3cf2459"></script>
 <script>
 /* =========================================================================
    ФОРМАТ ЧИСЕЛ
@@ -2645,13 +2645,13 @@ function costAt(sku,date){
   const h=catalogCostHistBySku[sku];
   if(h&&h.length){ let v=null;
     for(const e of h){ if(!e.from || e.from<=date) v=e.cost; else break; }
-    if(v!=null) return v; }
+    return v; }
   const c=catalogCostBySku[sku]; if(c!=null) return c;
   // карты активной площадки не знают этот артикул — см. wbCostBySku()
   const W=wbCostBySku(), wh=W.hist[""+sku];
   if(wh&&wh.length){ let v=null;
     for(const e of wh){ if(!e.from || e.from<=date) v=e.cost; else break; }
-    if(v!=null) return v; }
+    return v; }
   const wn=W.now[""+sku]; return wn!=null? wn : null;
 }
 function hasCostHistory(sku){ const h=catalogCostHistBySku[sku]; return !!(h&&h.length>1); }
@@ -7239,21 +7239,22 @@ function srRows(){
        цель продаж на ВБ: база цели = ВБ + склад − недостача Озона, и товар, назначенный
        Озону, одновременно поднял бы базу и срезал недостачу. */
     /* Клин входит в ОБЩИЙ запас (товар наш и лежит); с 27.10.2026 он отгружает и на Ozon (ЗАП-08). */
-    const whQty=whMsk+whNsk+whKlin+whOther;
+    const whShared=Resupply.sharedFreeStock(whB);
+    const whQty=whShared+whKlin;
     const stockWb=w.stock||0, stockOz=(o.stock||0)+(o.transit||0);
     const total=stockWb+stockOz+whQty;
     /* `ozReach` оставлен СПРАВОЧНО (сколько запаса вообще может дойти до Ozon) и в расчёт
        цели больше НЕ ИДЁТ: с 05.10.2026 база цели — только ВБ и свой склад, см. `srDecorate`.
        Там же считается, сколько Озон доберёт со склада, и там в расчёт входит Москва —
        с 21.09.2026 она снова возит на Ozon, а эта строка осталась от старого правила. */
-    const ozReach=stockOz+whNsk1+whNsk2;
+    const ozReach=stockOz+whShared;
     const spdWb=w.spd||0, spdOz=o.spd||0, spd=spdWb+spdOz;
     const pb=prodBatches(sup,total), b=batchFor(sup,pb);
     const wbCard=(RD.catalog||[]).find(c=>(""+(c.supplierCode||"")).trim()===sup);
     return {sup, name:(w.name||o.name||(wbCard&&wbCard.name)||sup),
       category:(wbCard&&wbCard.category)||"",
       wbSku:wbCard? ""+wbCard.sku : null,
-      stockWb, stockOz, whQty, whMsk, whNsk, whNsk1, whNsk2, whOther, total, ozReach,
+      stockWb, stockOz, whQty, whShared, whMsk, whNsk, whNsk1, whNsk2, whOther, total, ozReach,
       /* Поля для видов «Ozon» и «Всего» (18.10.2026) — только справочные, в цель ВБ не идут:
          остаток Ozon отдельно от «в пути» и признак, что код вообще есть на Ozon. */
       whKlin, ozOnly:o.stock||0, ozTr:o.transit||0, onOz:!!O[sup],
@@ -7322,7 +7323,7 @@ function srDecorate(rows){
     const sd = hz>0 ? srSeasonDays(hz) : 0;
     const ozNeed = hz>0 ? r.spdOz*hz : 0;                    // сколько Озон продаст за горизонт при нынешнем темпе
     const ozOwn  = (r.stockOz||0);                           // чем закроется сам (остаток + его «в пути»)
-    const whReach= (r.whMsk||0)+(r.whNsk1||0)+(r.whNsk2||0)+(r.whKlin||0); // склад, доступный Озону
+    const whReach=r.whShared; // склад, доступный Озону
     const ozTake = hz>0 ? Math.max(0, Math.min(ozNeed-ozOwn, whReach)) : 0;
     const wbTr   = r.wbTr||0;                                // отгрузки на ВБ в пути — товар уже едет на ВБ
     const wbBase = (r.stockWb||0)+wbTr+(r.whQty||0);         // ВБ FBO + в пути на ВБ + весь свой склад
@@ -7487,8 +7488,7 @@ function srExtend(rows){
        (resupplyRows): Москва + Нск-1 + Евросиб, на Евросибе позиции меньше NSK2_MIN_TAKE не берём,
        розничный резерв RETAIL_RESERVE (с 18.10.2026 он 0). Клин и «Ozon СФО/ЦФО» сюда не входят:
        их товар уже назначен площадке. Этот же склад кормит Wildberries (FBS и FBO). */
-    const holdN2=Math.min(r.whNsk2||0,RETAIL_RESERVE), holdN1=Math.min(r.whNsk1||0,Math.max(0,RETAIL_RESERVE-(r.whNsk2||0)));
-    const whFreeOz=((r.whNsk2||0)>=NSK2_MIN_TAKE? (r.whNsk2||0)-holdN2 : 0)+((r.whNsk1||0)-holdN1)+(r.whMsk||0);
+    const whFreeOz=r.whShared;
     let ozSt;
     if(r.spdOz<=0) ozSt="none";
     else if(hz>0 && r.ozDays>=hz) ozSt="ok";          // до партии хватит — гнать отгрузку незачем

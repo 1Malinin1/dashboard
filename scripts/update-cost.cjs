@@ -67,7 +67,7 @@ for (let i = 1; i < rows.length; i++) {
   if (!targets) { notFound.push(key); continue; }
   for (const c of targets) {
     const old = c.costPrice;
-    if (old == null) { filledNew++; c.costPrice = nw; c.costHistory = [{ from: null, cost: nw }]; continue; }
+    if (old == null) { filledNew++; c.costPrice = nw; c.costHistory = [{ from: from || null, cost: nw }]; continue; }
     if (old === nw) { same++; continue; }
     changed++; changes.push({ sku: c.sku, code: key, old, nw, name: (c.name || '').slice(0, 34) });
     if (from) {

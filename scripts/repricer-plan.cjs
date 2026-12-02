@@ -37,7 +37,7 @@ async function dump(){
     await p.waitForTimeout(1500);
     const d=await p.evaluate(()=>({
       rows:srExtend(srDecorate(srRows())).map(r=>({sup:r.sup,name:r.name,hz:r.hz,hzSrc:r.hzSrc,stockOz:r.stockOz,stockWb:r.stockWb,
-        wbShip:r.wbShip,whQty:r.whQty,spdWb:r.spdWb,ordWb:r.ordWb,ordOz:r.ordOz,spdOz:r.spdOz,
+        wbShip:r.wbShip,whQty:r.whQty,whShared:r.whShared,spdWb:r.spdWb,ordWb:r.ordWb,ordOz:r.ordOz,spdOz:r.spdOz,
         targetOrders:r.targetOrders,wbAvail:r.wbAvail,ozTake:r.ozTake,boWb:r.boWb,planRep:r.planRep,planNote:r.planNote||'',isNew:!!r.isNew,isNewOz:!!r.isNewOz,tgtSrc:r.tgtSrc||'',
         supplies:r.supplies||[],wbTr:r.wbTr||0,stockWbOnly:r.stockWb||0,mgWb:r.mgWb||null})),
       mpShare:PROD_MP_SHARE, planHz:PLAN_HZ, mgMin:REC_MARGIN_MIN, mgRevMin:SR_MG_REV_MIN,
@@ -80,7 +80,7 @@ async function dump(){
     if(MP==='ozon' && !ozSet.has(sup)){ skippedForeign++; continue; }
     /* «На вывод» без остатка (нигде: Ozon с путём, свои склады) и без плана в файле — не ваш рабочий ассортимент, строку не трогаем
        (10.11: 25 старых кодов 316…/311…/2…). Новинки «в пути» и всё, где план уже стоял, — заполняем. */
-    if(MP==='ozon' && (iPlan<0 || row[iPlan]==='') && outSet.has(sup) && (!r || ((r.stockOz||0)+(r.whQty||0))<=0)){ skippedOut++; continue; }
+    if(MP==='ozon' && (iPlan<0 || row[iPlan]==='') && outSet.has(sup) && (!r || ((r.stockOz||0)+(r.whShared||0))<=0)){ skippedOut++; continue; }
     if(!r){ res.push({xr,sup,nm:iNm>=0?row[iNm]:'',name:row[iName],J:NODATA,was:tableOnly?'':row[iPlan],why:'нет в данных дашборда — 10, как раньше'}); continue; }
     if(MP==='wb'){
       const raw=r.targetOrders==null? null : r.targetOrders, J=r.planRep!=null? r.planRep : NODATA;
@@ -99,7 +99,7 @@ async function dump(){
     const mg=(D.ozMg||{})[sup];
     /* ЗАП-24: план по марже НЕ подменяем — порог держит минимальная цена репрайсера; низкая маржа после рекламы — только пометка. */
     if(!P.noGoods && mg && mg.rev>=(D.mgRevMin||21000) && mg.margin*100<(D.mgMin||10)) note='маржа Ozon за 7 дн после рекламы '+Math.round(mg.margin*100)+'%, до рекламы '+Math.round((mg.preAd||0)*100)+'% — дело в рекламе; цену репрайсер опустит не ниже минимальной';
-    res.push({xr,sup,name:r.name||row[iName],J,raw,ordNow:r.ordOz||0,stockOz:r.stockOz||0,wh:r.whQty||0,wbTake:bb?bb.take:0,base:bb?bb.base:0,hz:bind?bind.t:H,hzSrc:hzTxt,bo,
+    res.push({xr,sup,name:r.name||row[iName],J,raw,ordNow:r.ordOz||0,stockOz:r.stockOz||0,wh:r.whShared||0,wbTake:bb?bb.take:0,base:bb?bb.base:0,hz:bind?bind.t:H,hzSrc:hzTxt,bo,
       note: note || ((bb?bb.base:0)<=0? 'товара нет' : '')});
   }
   const dt=new Date().toISOString().slice(0,10).split('-').reverse().join('.');

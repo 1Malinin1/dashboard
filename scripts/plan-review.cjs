@@ -31,7 +31,7 @@ async function dump(){
     await p.goto(url,{waitUntil:'load'}); await unlockDashboard(p, CODE);
     await p.waitForFunction(()=>typeof FINANCE_CACHE!=='undefined'&&FINANCE_CACHE.length>0&&typeof srRows==='function'&&OZDATA,null,{timeout:120000});
     const d=await p.evaluate(()=>({rows:srExtend(srDecorate(srRows())).map(r=>({sup:r.sup,name:r.name,stockWb:r.stockWb||0,wbTr:r.wbTr||0,wbShip:r.wbShip||0,
-      whQty:r.whQty||0,stockOz:r.stockOz||0,spdWb:r.spdWb||0,spdOz:r.spdOz||0,ordWb:r.ordWb||0,ordOz:r.ordOz||0,supplies:r.supplies||[],planRep:r.planRep,
+      whQty:r.whQty||0,whShared:r.whShared||0,stockOz:r.stockOz||0,spdWb:r.spdWb||0,spdOz:r.spdOz||0,ordWb:r.ordWb||0,ordOz:r.ordOz||0,supplies:r.supplies||[],planRep:r.planRep,
       tgtSrc:r.tgtSrc||'',isNew:!!r.isNew,isNewOz:!!r.isNewOz})), share:PROD_MP_SHARE, H:PLAN_HZ, bo:(RD.ozon&&RD.ozon.meta&&RD.ozon.meta.buyoutWin)||null}));
     if(errs.length) throw new Error('ошибки на сайте: '+errs.join(' | '));
     return d;
@@ -46,7 +46,7 @@ async function dump(){
   const sumSup=r=>(r.supplies||[]).reduce((a,x)=>a+(x.q||0),0);
   if(INIT){
     PS.base={}; Object.keys(Object.assign({},PS.wb,PS.oz)).forEach(c=>{ const r=by[c]; if(!r) return;
-      PS.base[c]={wbStock:r.stockWb+r.wbTr+r.whQty, ozStock:r.stockOz+r.whQty, sup:sumSup(r), spdWb:Math.round(r.spdWb*100)/100, spdOz:Math.round(r.spdOz*100)/100}; });
+      PS.base[c]={wbStock:r.stockWb+r.wbTr+r.whQty, ozStock:r.stockOz+r.whShared, sup:sumSup(r), spdWb:Math.round(r.spdWb*100)/100, spdOz:Math.round(r.spdOz*100)/100}; });
     PS.baseAt=new Date().toISOString().slice(0,10);
     fs.writeFileSync(F,src.slice(0,src.indexOf('const REAL_DATA'))+'const REAL_DATA = '+JSON.stringify(RD)+';\n');
     console.log('Входы на день плана записаны: кодов '+Object.keys(PS.base).length+' (meta.planSet.base, '+PS.baseAt+'). Дальше: node scripts/encrypt.cjs <код>'); return;
@@ -59,7 +59,7 @@ async function dump(){
     const m=S.money&&S.money[k]; const mm=m&&m[i]; rub+=Array.isArray(mm)? (mm[0]||0) : (mm||0); }); }); return {q,rub,n}; };
   const addD=(iso,k)=>{ const d=new Date(iso+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()+k); return d.toISOString().slice(0,10); };
   const why=(c,mp,r)=>{ const b=base[c]; if(!b||!r) return 'пересчёт по ЗАП-24 на сегодня';
-    const st=mp==='wb'? r.stockWb+r.wbTr+r.whQty : r.stockOz+r.whQty, st0=mp==='wb'? b.wbStock : b.ozStock, sp=mp==='wb'? r.spdWb : r.spdOz, sp0=mp==='wb'? b.spdWb : b.spdOz;
+    const st=mp==='wb'? r.stockWb+r.wbTr+r.whQty : r.stockOz+r.whShared, st0=mp==='wb'? b.wbStock : b.ozStock, sp=mp==='wb'? r.spdWb : r.spdOz, sp0=mp==='wb'? b.spdWb : b.spdOz;
     const w=[]; if(Math.abs(st-st0)>=Math.max(20,0.1*st0)) w.push('запас '+F0(st0)+' → '+F0(st)+' шт');
     const su=sumSup(r); if(Math.abs(su-(b.sup||0))>=Math.max(20,0.1*(b.sup||1))) w.push('партии '+F0(b.sup)+' → '+F0(su)+' шт');
     if(Math.abs(sp-sp0)>=Math.max(1,0.25*sp0)) w.push('продажи '+f1(sp0)+' → '+f1(sp)+'/дн'); return w.join(', ')||'пересчёт по ЗАП-24 на сегодня'; };

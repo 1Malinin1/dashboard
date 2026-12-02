@@ -26,13 +26,16 @@ function S(v) { return v == null ? '' : ('' + v).replace(/\s/g, ''); }
 
 function ourCodes(RD) {
   const src = { wb: new Set(), oz: new Set(), ser: new Set(), xw: new Set(), nc: new Set(), dir: new Set() };
-  Object.entries((RD && RD.warehouse && RD.warehouse.dirBySup) || {}).forEach(([k, d]) => { if (/WB/i.test(d || '')) src.dir.add(S(k)); });
+  Object.entries((RD && RD.warehouse && RD.warehouse.dirBySup) || {}).forEach(([k, d]) => { if (/^(?:RF\/)?WB$/i.test(S(d))) src.dir.add(S(k)); });
   ((RD && RD.catalog) || []).forEach(c => { const s = S(c.supplierCode); if (s) src.wb.add(s); });
   const O = (RD && RD.ozon) || {};
   (O.catalog || []).forEach(c => { const s = S(c.sku); if (s) src.oz.add(s); });
   Object.keys((O.orderSeries && O.orderSeries.byArt) || {}).forEach(s => src.ser.add(S(s)));
   ((O.meta && O.meta.adSpend && O.meta.adSpend.codes) || []).forEach(s => { s = S(s); if (s) src.xw.add(s); });
   ((RD && RD.meta && RD.meta.newCodes && RD.meta.newCodes.items) || []).forEach(x => { const s = S(x && x.code); if (s) src.nc.add(s); });
+  for (const [k,d] of Object.entries(RD?.warehouse?.dirBySup || {})) {
+    if (S(d).toUpperCase() === 'WBES') Object.values(src).forEach(set => set.delete(S(k)));
+  }
   const all = new Set();
   Object.values(src).forEach(set => set.forEach(s => all.add(s)));
   const skipped = new Map();               // артикул → строк отсеяно

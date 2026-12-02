@@ -1,6 +1,6 @@
 // ЦЕНЫ В ВЫГРУЗКЕ РЕПРАЙСЕРА (Indeepa) ПО ОПТОВОЙ.
 // С 30.11.2026 — ЦЕНА-14: передать --policy <локальный JSON> с wbDiscountByCode,
-// ozMinDiscount=0.73, priceDecimals=2 и costByCode. Политику готовят из согласованных
+// ozMinDiscount=0.73, priceDecimals=2. Политику готовят из согласованных
 // габаритов, категорий и исключений. Без --policy сохранён исторический режим ЦЕНА-11.
 //
 // От оптовой цены W (файл продавца «Оптовые цены»: колонки «Код», «Оптовая цена»):
@@ -80,11 +80,10 @@ if (col('SupplierArticle') >= 0 && col('PriceBeforeDiscount') >= 0) {
   targets = [['MaxMarginAmount', (w) => LIST_K * w], ['MaxPrice', (w) => LIST_K * w * (1 - OZ_BASE_DISC)]];
 } else throw new Error('не узнал выгрузку: нет колонок ВБ (SupplierArticle/PriceBeforeDiscount) и Ozon (OfferId/MaxMarginAmount)');
 if (MP === 'Ozon' && policy) targets.push(['RecommendedRetailPrice', w => LIST_K * w * (1 - policy.ozMinDiscount)]);
-if (policy && policy.costByCode) targets.push(['CostPrice', (w, key) => {
-  const cost = policy.costByCode[key];
-  if (!(cost > 0)) throw new Error('Не задана себестоимость для ' + key);
-  return cost;
-}]);
+// Для обмена с Indeepa продавец установил номинал для каждой товарной строки.
+const costColumn = col('CostPrice');
+if (costColumn < 0) throw new Error('Нет колонки CostPrice в ценовом шаблоне Indeepa');
+const nominalCost = 100;
 targets = targets.map(([code, f]) => { const i = col(code); if (i < 0) throw new Error('нет колонки (' + code + ')'); return { code, i, f, name: H[i] }; });
 // целые рубли: оптовые кратны 10 → 1,2·W и 1,6·W целые; иначе — отказ (продавец: цена должна быть «круглой»)
 const round = v => { if (policy) return Math.round((v + Number.EPSILON) * 10 ** policy.priceDecimals) / 10 ** policy.priceDecimals; const r = Math.round(v); if (Math.abs(r - v) > 1e-9) throw new Error('не целая цена ' + v + ' — оптовая не кратна 5?'); return r; };
@@ -93,6 +92,9 @@ const changes = [];   // {row (1-based, как в Excel), ci, was, now, key}
 let rowsWith = 0, rowsWithout = 0;
 rows.slice(1).forEach((r, k) => {
   const key = S(r[iKey]); const w = W[key];
+  if (key && r[costColumn] !== nominalCost) {
+    changes.push({ row: k + 2, ci: costColumn, now: nominalCost, key, col: H[costColumn] });
+  }
   if (!w) { rowsWithout++; return; }
   rowsWith++;
   targets.forEach(t => { const now = round(t.f(w, key)); const was = r[t.i];
@@ -106,7 +108,12 @@ const FLAGS = argv.includes('--flags');
 const flagCh = [], flagNote = [];
 if (FLAGS) {
   const iStr = col('StrategyId'), OUR = MP === 'ВБ' ? 4782 : 2900, iRep = MP === 'Ozon' ? col('Reprice') : -1, iDis = MP === 'ВБ' ? col('Disabled') : -1;
-  rows.slice(1).forEach((r, k) => { const key = S(r[iKey]); if (!W[key]) return;
+  const ourSettings = new Set(policy?.settingsCodes || []);
+  const margin = col(MP === 'ВБ' ? 'AllowMinMargin' : 'NegativeMargin');
+  rows.slice(1).forEach((r, k) => { const key = S(r[iKey]); if (!W[key] && !ourSettings.has(key)) return;
+    if (ourSettings.has(key) && margin >= 0 && S(r[margin]) === '') {
+      flagCh.push({ row: k + 2, ci: margin, was: r[margin], now: 1, key, col: H[margin] });
+    }
     const st = S(r[iStr]);
     if (st === '' || st === '0') flagCh.push({ row: k + 2, ci: iStr, was: r[iStr], now: OUR, key, col: H[iStr] });
     else if (+st !== OUR) flagNote.push(key + ': стратегия ' + st + ' (не наша, не трогал)');

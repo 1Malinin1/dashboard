@@ -13,7 +13,7 @@ async function dump(){
     const p=await b.newPage(); const errs=[]; p.on('pageerror',e=>errs.push(e.message));
     await p.goto(url,{waitUntil:'load'}); await unlockDashboard(p, CODE);
     await p.waitForFunction(()=>typeof FINANCE_CACHE!=='undefined'&&FINANCE_CACHE.length>0&&typeof srRows==='function'&&OZDATA,null,{timeout:120000});
-    const d=await p.evaluate(()=>({rows:srExtend(srDecorate(srRows())).map(r=>({sup:r.sup,stockWb:r.stockWb,wbTr:r.wbTr,wbShip:r.wbShip,whQty:r.whQty,
+    const d=await p.evaluate(()=>({rows:srExtend(srDecorate(srRows())).map(r=>({sup:r.sup,stockWb:r.stockWb,wbTr:r.wbTr,wbShip:r.wbShip,whQty:r.whQty,whShared:r.whShared,
       whMsk:r.whMsk,whNsk1:r.whNsk1,whNsk2:r.whNsk2,whKlin:r.whKlin,whOther:r.whOther,stockOz:r.stockOz,spdWb:r.spdWb,spdOz:r.spdOz,ordWb:r.ordWb,ordOz:r.ordOz,
       boWb:r.boWb,supplies:r.supplies||[],hz:r.hz,target:r.target,targetOrders:r.targetOrders,planRep:r.planRep,verdict:r.verdict,total:r.total})),
       share:PROD_MP_SHARE,H:PLAN_HZ,bo:(RD.ozon&&RD.ozon.meta&&RD.ozon.meta.buyoutWin)||null}));
@@ -36,7 +36,7 @@ const O=RD.ozon.orderSeries,nO=O.dates.length;const ordOzRaw=s=>{const v=O.byArt
 const bat=s=>RD.prodOrders.rows.filter(x=>x.sup===s&&x.mp&&(x.st==='pending'||x.st==='manual')).map(x=>({t:dl(x.mp),q:x.done?0:Math.max(0,x.qty-(x.got||0))})).filter(x=>x.q>0&&x.t>0);
 // ЗАП-29: нижняя граница 10 для всех товаров, включая новинки, без верхнего ограничения.
 // --- своя формула
-const planWb=r=>{ if(!r) return {J:10,why:'нет в данных'}; const wbBase=r.stockWb+r.wbTr+r.whQty, reach=r.whMsk+r.whNsk1+r.whNsk2+r.whKlin, ozOwn=r.stockOz;
+const planWb=r=>{ if(!r) return {J:10,why:'нет в данных'}; const wbBase=r.stockWb+r.wbTr+r.whQty, reach=r.whShared, ozOwn=r.stockOz;
   if(!(r.total>0||r.spdWb+r.spdOz>0)) return {J:10,why:'нет ни товара, ни продаж'};
   if(wbBase<=0) return {J:10,why:'нет товара для ВБ'};
   const sup=bat(r.sup).filter(x=>x.t<=H).sort((a,b)=>a.t-b.t);
@@ -44,8 +44,8 @@ const planWb=r=>{ if(!r) return {J:10,why:'нет в данных'}; const wbBas
   let cum=0,best=Infinity;sup.forEach(x=>{best=Math.min(best,av(x.t,cum)/x.t);cum+=x.q;});best=Math.min(best,av(H,cum)/H);
   return {J:Math.max(10,Math.round(best/r.boWb)),raw:best/r.boWb}; };
 const planOz=(r,bo)=>{ if(!r) return {J:10,why:'нет в данных'}; const wbOwn=r.stockWb+r.wbTr; const sup=bat(r.sup).filter(x=>x.t<=H).sort((a,b)=>a.t-b.t);
-  if(r.stockOz+r.whQty+sup.reduce((a,x)=>a+x.q,0)<=0 || r.stockOz+r.whQty<=0) return {J:10,why:'нет товара'};   // как nostock у ВБ (19.11)
-  const base=(t,inc)=>r.stockOz+r.whQty+inc*SH;   // ЗАП-26: приоритет Ozon — ВБ не вычитаем
+  if(r.stockOz+r.whShared+sup.reduce((a,x)=>a+x.q,0)<=0 || r.stockOz+r.whShared<=0) return {J:10,why:'нет товара'};   // как nostock у ВБ (19.11)
+  const base=(t,inc)=>r.stockOz+r.whShared+inc*SH;   // ЗАП-26: приоритет Ozon — ВБ не вычитаем
   let cum=0,best=Infinity;sup.forEach(x=>{best=Math.min(best,base(x.t,cum)/x.t);cum+=x.q;});best=Math.min(best,base(H,cum)/H);
   return {J:Math.max(10,Math.round(best/bo)),raw:best/bo}; };
 // --- файлы
@@ -66,7 +66,7 @@ D.rows.forEach(r=>{const s=r.sup;const e=[];
   if(Math.abs((r.ordOz||0)-ordOzRaw(s))>0.01)e.push('заказы Ozon/дн сайт '+r.ordOz+' ≠ ряд '+ordOzRaw(s));
   if(Math.abs((r.stockWb||0)-(wbStock[s]||0))>0.5)e.push('остаток ВБ сайт '+r.stockWb+' ≠ каталог '+(wbStock[s]||0));
   if(Math.abs((r.wbTr||0)-(ship[s]||0))>0.5)e.push('в пути на ВБ сайт '+r.wbTr+' ≠ журнал '+(ship[s]||0));
-  const q=own(s), wq=q.msk+q.nsk1+q.nsk2+q.klin+q.other;if(Math.abs((r.whQty||0)-wq)>0.5)e.push('свои склады сайт '+r.whQty+' ≠ ведомость '+wq);
+  const q=own(s), wq=q.klin+Object.entries(RD.warehouse.bySup?.[s]?.wh||{}).filter(([n])=>/^СХ\s+Солнечногорск$/i.test(n.trim())).reduce((a,[,v])=>a+v,0);if(Math.abs((r.whQty||0)-wq)>0.5)e.push('свои склады сайт '+r.whQty+' ≠ ведомость '+wq);
   const bs=bat(s).map(x=>x.t+':'+x.q).sort().join(','), ss=(r.supplies||[]).filter(x=>x.t>0).map(x=>x.t+':'+x.q).sort().join(',');if(bs!==ss)e.push('партии сайт ['+ss+'] ≠ файл заказов ['+bs+']');
   if(e.length)out.inBad.push(s+': '+e.join('; '));});
 // наши коды Ozon с товаром, которых нет в файле Ozon

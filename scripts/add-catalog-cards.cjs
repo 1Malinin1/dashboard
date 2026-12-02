@@ -105,7 +105,11 @@ for(let i=hr+1;i<rows.length;i++){
      и цену надо ПОДХВАТИТЬ, иначе товар выйдет в продажу с нулевой себестоимостью и
      будет выглядеть бесконечно прибыльным. Файл сильнее: если цена есть в нём, берём её. */
   let cost=I.cost>=0? numPos(r[I.cost]) : null;
-  if(cost==null){ const w=waitCost(sup); if(w!=null){ cost=w; fromWait.push(sku+' → '+w+' ₽ (1С '+sup+')'); } }
+  let costFrom=null;
+  if(cost==null){ const w=waitCost(sup); if(w!=null){
+    cost=w; costFrom=RD.meta?.costBySup?.[sup]?.from||null;
+    fromWait.push(sku+' → '+w+' ₽ (1С '+sup+')');
+  } }
   const c={
     sku, factoryCode:I.fac>=0? S(r[I.fac]):'', supplierCode:sup,
     name: name||sku, category: I.cat>=0? S(r[I.cat]):'',
@@ -115,9 +119,8 @@ for(let i=hr+1;i<rows.length;i++){
     productionStatus: st||'Новинка',          // новая карточка по умолчанию новинка, не «На вывод»
     pending:null,
     costPrice: cost,
-    // costHistory заводим только вместе с ценой, и ПЕРВАЯ запись всегда from:null —
-    // иначе costAt() не найдёт цену для прошлых дат (см. памятку)
-    ...(cost!=null? {costHistory:[{from:null,cost}]} : {})
+    // При переносе подтверждённой цены сохраняем дату начала её действия.
+    ...(cost!=null? {costHistory:[{from:costFrom,cost}]} : {})
   };
   if(bySup[sup]) sameSup.push(sku+' → 1С '+sup+' (уже у '+bySup[sup].map(x=>x.sku).join(', ')+')');
   add.push(c);

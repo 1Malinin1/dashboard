@@ -87,10 +87,14 @@
       if (c.costHistory && c.costHistory.length && !costHist[s]) costHist[s] = c.costHistory; });
     // фолбэк для товаров без карточки ВБ: каталог ВБ всегда сильнее
     Object.entries((RD && RD.meta && RD.meta.costBySup) || {}).forEach(([s, v]) => { if (!v) return;
-      const c = (typeof v === 'object') ? v.cost : v; if (c != null && costNow[s] == null) costNow[s] = c; });
+        const c = (typeof v === 'object') ? v.cost : v;
+        if (c == null || costNow[s] != null) return;
+        costNow[s] = c;
+        if (v.from && !costHist[s]) costHist[s] = [{ from: v.from, cost: c }];
+      });
     function costAt(sup, date) {
       const h = costHist[sup];
-      if (h) { let v = null; for (const e of h) { if (!e.from || e.from <= date) v = e.cost; } if (v != null) return v; }
+      if (h) { let v = null; for (const e of h) { if (!e.from || e.from <= date) v = e.cost; } return v; }
       return costNow[sup] != null ? costNow[sup] : null;
     }
 

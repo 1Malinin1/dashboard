@@ -159,7 +159,7 @@ if(layout==='A'){
   if(iMarker>=0){
     const iWbC=H.findIndex(x=>/^код\s*wildberries/i.test(x)), iOzC=H.findIndex(x=>/^код\s*ozon/i.test(x)), iNmC=H.findIndex(x=>/^номенклатура$/i.test(x));
     for(let i=hr+1;i<rows.length;i++){ const r=rows[i]; const k=code(r[iCode]); if(!k||!/^\d+$/.test(k)) continue;
-      const mk=S(r[iMarker]).toUpperCase().replace(/\s+/g,''); if(!/WB/.test(mk)||supSet.has(k)) continue;
+      const mk=S(r[iMarker]).toUpperCase().replace(/\s+/g,''); if(!['WB','RF/WB'].includes(mk)||supSet.has(k)) continue;
       supSet.add(k);
       autoMp.push({code:k, dir:mk, name:iNmC>=0? S(r[iNmC]) : '', wbSku:iWbC>=0? S(r[iWbC]).replace(/\D/g,'') : '', ozonSku:iOzC>=0? S(r[iOzC]).replace(/\D/g,'') : ''}); }
   }
@@ -217,6 +217,7 @@ if(layout==='A'){
     const r=rows[i]; const k=code(r[iCode]);
     if(!k||!/^\d+$/.test(k)) continue;                       // «Итог» и пустые строки
     const mk=iMarker>=0? S(r[iMarker]).toUpperCase().replace(/\s+/g,'') : '';
+    if(mk==='WBES'){ dirBySup[k]=mk; supSet.delete(k); continue; }
     if(iMarker>=0 && supSet.has(k)) dirBySup[k]=mk||'RF';
     const mpOnly=/WB/.test(mk) && !/RF/.test(mk);             // «WB» (и «WB ES») — только маркетплейсы
     let sum=0; const wh={};
@@ -275,6 +276,7 @@ if(kind==='stock'){
   const prev=(RD.warehouse&&RD.warehouse.bySup)||{};
   const kept=new Set();
   Object.entries(prev).forEach(([k,v])=>{
+    if(dirBySup[k]==='WBES') return;
     const keep={}; let sum=0;
     Object.entries(v.wh||{}).forEach(([n,q])=>{ if(!fileWh.has(n)){ keep[n]=q; sum+=q; kept.add(n); } });
     if(sum<=0) return;
@@ -305,7 +307,8 @@ if(kind==='stock'){
     return o; };
   const klinHad=klinQty(prev), klinNow=klinQty(bySup);
   const klinInFile=[...fileWh].some(n=>/клин/i.test(n));
-  if(klinInFile && Object.keys(klinHad).length){
+  // С 02.12 физическое убытие сверяем по истории остатков и резервов с последующей приёмкой.
+  if(dateArg<'2026-12-02' && klinInFile && Object.keys(klinHad).length){
     RD.shipments=RD.shipments||[];
     const left=Object.keys(klinHad).filter(k=>(klinHad[k]-(klinNow[k]||0))>0);
     if(left.length){

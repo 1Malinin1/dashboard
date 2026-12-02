@@ -54,6 +54,11 @@
   if(/новосиб|(^|\W)нск(\W|$)/i.test(s)) return "nsk2";
   return "other"; }
   // «в пути на Ozon» = в поставках в пути + max(в заявках, виртуальный склад) — одна партия в двух отчётах (13.10.2026)
+  // Свободный общий склад для новых поставок по ЗАП-31.
+  function sharedFreeStock(wh){
+    return Object.entries(wh || {}).reduce((sum,[name,qty]) =>
+      /^СХ\s+Солнечногорск$/i.test(name.trim()) ? sum + qty : sum, 0);
+  }
   function ozTransitEff(card, assigned){
   const tot=(card&&card.ozTransit)||0;
   const split=card && card.ozReq!=null && card.ozWay!=null;
@@ -110,8 +115,9 @@
     function ozAssignedBySup(){
       if(_ozAsgCache) return _ozAsgCache;
       const wh=(RD&&RD.warehouse&&RD.warehouse.bySup)||{}, out={};
-      Object.keys(wh).forEach(s=>{ let sfo=0,cfo=0;
-        Object.entries(wh[s].wh||{}).forEach(([n,v])=>{ const k=whKey(n);
+      const reserve=RD.whHistory?.[RD.warehouse?.date]?.reserve || {};
+      new Set([...Object.keys(wh),...Object.keys(reserve)]).forEach(s=>{ let sfo=0,cfo=0;
+        [...Object.entries(wh[s]?.wh||{}),...Object.entries(reserve[s]?.wh||{})].forEach(([n,v])=>{ const k=whKey(n);
           if(k==="ozsfo") sfo+=v; else if(k==="ozcfo") cfo+=v; });
         if(sfo+cfo>0) out[s]={sfo,cfo,all:sfo+cfo}; });
       return (_ozAsgCache=out);
@@ -283,16 +289,17 @@
         const whOzS=wq.ozsfo, whOzC=wq.ozcfo, whOzAsg=whOzS+whOzC;
         /* `haveTotal` — то, что РЕАЛЬНО можно отгрузить: весь склад МИНУС виртуальные склады Ozon (товар
            уже назначен на Ozon). Клин с 27.10.2026 — обычный склад-источник (ЗАП-08), он в отгрузке. */
-        const haveTotal=Math.max(0, ((wh[sup]&&wh[sup].qty)||0) - whOzAsg - wq.retail);   // розница Евросиба — не наша для МП (ЗАП-19)
+        const shared=sharedFreeStock(whB);
+        const haveTotal=shared+whKlin;   // розница Евросиба — не наша для МП (ЗАП-19)
         // Розничный резерв (RETAIL_RESERVE, сейчас 0): сначала Евросиб, недостающее — Нск-1
         const holdNsk2=Math.min(whNsk2,RETAIL_RESERVE);
         const holdNsk1=Math.min(whNsk1,Math.max(0,RETAIL_RESERVE-whNsk2));
         const availNsk2=(whNsk2>=NSK2_MIN_TAKE? whNsk2-holdNsk2 : 0), availNsk1=whNsk1-holdNsk1;
         const retailHold=holdNsk2+holdNsk1;
-        const haveShip=Math.max(0, haveTotal-retailHold);
+        const haveShip=haveTotal;
         // товара на площадке нет и продаж нет → стартовая партия (иначе новинки не поехали бы никогда)
         const isLaunchW = WB_FBO_SUPPLY && w.spd<=0 && w.covered<=0 && haveShip>0;
-        const isLaunchO = o.spd<=0 && o.covered<=0 && haveShip>0;
+        const isLaunchO = o.spd<=0 && o.covered<=0 && shared>0;
         const P=(RD&&RD.pallets&&RD.pallets.bySup&&RD.pallets.bySup[sup])||null;
         const palOz=P? (P.oz||0):0, palWb=P? (P.wb||0):0;
         const sp=resupOzSplit(sup, asgAll[sup]);
@@ -311,7 +318,7 @@
           whBy:whB, whMsk, whNsk:whNsk1+whNsk2, whNsk1, whNsk2, whKlin, whOzS, whOzC, whOzAsg, whOther, whRetail:wq.retail,
           china:(chinaBy[sup]||0), onOrder:(orderBy[sup]||0),
           palOz, palWb, isLaunchO, isLaunchW, ozOutShare:sp.outShare, noPal:false,
-          pool:{klin:whKlin, nsk2:availNsk2, nsk1:availNsk1, msk:whMsk}, hold:{klin:0,nsk2:0,nsk1:0,msk:0}, D,
+          pool:{klin:0, nsk2:0, nsk1:0, msk:shared}, hold:{klin:0,nsk2:0,nsk1:0,msk:0}, D,
           move:0, moveNeed:0};
       });
       const capOf=(r,k)=> k==="wFbo"? r.palWb : r.palOz;
@@ -343,6 +350,7 @@
       });
       const plan=[];
       topUpTrucks(all, RESUP_OZ, plan);
+      all.forEach(r=>{ r.pool.klin=r.whKlin; });
       // ---- ВБ FBO — из того, что осталось после Ozon; товар несобравшихся машин Ozon держим за Ozon ----
       all.forEach(r=>RESUP_WH.forEach(w=>{ r.hold[w]=Math.min(r.hold[w],r.pool[w]); r.pool[w]-=r.hold[w]; }));
       all.forEach(r=>{ const d=r.D.wFbo;
@@ -582,7 +590,7 @@
       resupplyRows, truckItems, packTrucks, truckConsolidate, truckPlanEntry, topUpTrucks, truckFill, truckPlan };
   }
 
-  const api = { create, whKey, ozTransitEff, buyoutFromFunnel, addDays, resupDirOf,
+  const api = { create, sharedFreeStock, whKey, ozTransitEff, buyoutFromFunnel, addDays, resupDirOf,
     RESUPPLY_DAYS, LAUNCH_QTY, NSK2_MIN_TAKE, TOPUP_MIN_BASE, TOPUP_MAX_DAYS, RESUP_URGENT_DAYS, PALLETS_PER_TRUCK,
     MAX_CODES_PER_TRUCK, BUYOUT_HOLD, BUYOUT_WIN, BUYOUT_MIN_ORD, RESUP_WH, RESUP_DIRS, RESUP_OZ, RESUP_DIR_BY,
     RESUP_WH_SHORT, RESUP_RANK };
