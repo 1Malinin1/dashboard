@@ -41,18 +41,25 @@ const iWB=H.indexOf('Артикул WB'), iSup=H.indexOf('Артикул про�
    Замер 27.08: «Всего находится» 107 680 шт против 41 228 в «Склад WB РФ»; прирост «Всего» с 24.08
    (54 138 шт) целиком лёг в сгоревшие склады — то есть это фантом, а не приёмка.
    Поэтому «Всего находится» НЕ БЕРЁМ, а если он в файле есть — громко говорим, что пропустили. */
-const rfTotal=H.findIndex(h=>/^склад wb рф$/i.test(h.trim()));
-// В декабрьском формате ВБ разбил живой остаток РФ на округа. СГТ идёт отдельно.
-const rfDistricts=H.map((h,i)=>/^склад wb рф (?:ДФО|СФО|УФО|СКФО|ЮФО|СЗФО|ПФО|ЦФО)$/i.test(h.trim())?i:-1).filter(i=>i>=0);
-const rfColumns=rfTotal>=0?[rfTotal]:rfDistricts;
+const stockDate=dateArg||new Date().toISOString().slice(0,10);
+const markedOnly=stockDate>='2026-12-03';
+const stockHeaders=H.map(h=>h.trim().replace(/\s+/g,' '));
+const rfTotal=stockHeaders.findIndex(h=>/^склад (?:wb|вб) рф$/i.test(h));
+const district=markedOnly
+  ? /^склад (?:wb|вб) рф (?:ДФО|СФО|УФО|СКФО|ЮФО|СЗФО|ПФО|ЦФО)(?: СГТ)?$/i
+  : /^склад wb рф (?:ДФО|СФО|УФО|СКФО|ЮФО|СЗФО|ПФО|ЦФО)$/i;
+const rfDistricts=stockHeaders.map((h,i)=>district.test(h)?i:-1).filter(i=>i>=0);
+const rfColumns=markedOnly && rfDistricts.length ? rfDistricts : rfTotal>=0?[rfTotal]:rfDistricts;
 const iRF=rfColumns[0]??-1;
+if(markedOnly && iRF<0) throw new Error('В отчёте нет колонок «Склад WB РФ». Снимок остатков сохранён без изменений.');
+if(markedOnly) console.log('В остаток ВБ входят: '+rfColumns.map(i=>H[i]).join(' · '));
 const iAll=H.findIndex(h=>/всего наход/i.test(h));
 const iXway=H.findIndex(h=>/текущий остаток/i.test(h));
 const iStock=iRF>=0? iRF : (iAll>=0? iAll : iXway);
 /* + «СК ВЕЛИКИЙ КАМЕНЬ» (продавец 28.10.2026: «его считай, тк это склад ВБ, но товар находится не в России, и поэтому
    остатки не находятся в общей вкладке „склады РФ“»). Живой склад ВБ (Беларусь), в «Склад WB РФ» не входит:
    на 28.10 там 1 506 шт наших (15.10 — 579). Прибавляем только к «Склад WB РФ» — в «Всего находится» он уже есть. */
-const iLive=iStock===iRF? H.map((h,i)=>/великий камень/i.test(h)? i : -1).filter(i=>i>=0) : [];
+const iLive=!markedOnly && iStock===iRF? H.map((h,i)=>/великий камень/i.test(h)? i : -1).filter(i=>i>=0) : [];
 const skippedAll=iRF>=0 && iAll>=0;   // в файле есть обе — «Всего находится» осознанно пропущен
 const onlyAll=iRF<0 && iAll>=0;       // «Склад WB РФ» нет вовсе — считаем по «Всего», но предупреждаем
 /* ОСТОРОЖНО С XWAY. Замер 26.08: XWAY дал 76 719 шт, отчёт самого ВБ на следующий день —
