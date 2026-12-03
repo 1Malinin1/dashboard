@@ -27,7 +27,7 @@ const num=v=>{ const s=S(v).replace(/[\s ]/g,'').replace(/,/g,''); if(!s) return
 const ctx={};vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(path.join(OUT,'wb-data.js'),'utf8')+'\nglobalThis.__RD=REAL_DATA;',ctx);
 const RD=ctx.__RD;
-const supSet=new Set(RD.catalog.map(c=>S(c.supplierCode)).filter(Boolean));
+const supSet=require('./lib/our-codes.cjs')(RD).all;
 const nameBySup={}; RD.catalog.forEach(c=>{const s=S(c.supplierCode); if(s&&!nameBySup[s]) nameBySup[s]=c.name;});
 
 // ---- ручная правка одного кода (без файла) ----
@@ -39,7 +39,8 @@ if(file==='set'){
   if(!supSet.has(k)){ console.error('код 1С '+k+' не найден в каталоге ВБ (supplierCode)'); process.exit(1); }
   const bySup=Object.assign({},(RD.pallets&&RD.pallets.bySup)||{});
   const was=bySup[k];
-  bySup[k]={wb:w||0, oz:oz||0};
+  const previous=RD.pallets?.bySup?.[k];
+  bySup[k]={wb:w||previous?.wb||0, oz:oz||previous?.oz||0};
   RD.pallets={date:dt, bySup};
   fs.writeFileSync(path.join(OUT,'wb-data.js'),
     '// Автосгенерировано из выгрузки продавца. Обновляется целиком при новой загрузке.\n'

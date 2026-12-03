@@ -63,7 +63,7 @@ function checkWorkbook(wb, mp, plan, calculatedRows) {
 
   const [header, ...lines] = rows('Машины');
   assert.deepEqual(header, ['Склад', 'Направление', 'Машина', 'Код 1С', 'Код фабрики', 'Название',
-    'Остаток на складе, шт', 'К отгрузке, шт', 'Паллет']);
+    'Свободно на складе отправления, шт', 'К отгрузке, шт', 'Паллет']);
   const expected = [], actual = [];
   const directions = plan.filter(p => mp === 'all' || p.mp === mp);
   for (const p of directions) {
@@ -81,7 +81,7 @@ function checkWorkbook(wb, mp, plan, calculatedRows) {
         truck = { warehouse: row[0], direction: row[1], kind: label.startsWith('НЕ ЕДЕТ') ? 'dropped' : 'trucks', items: [] };
       }
       assert.ok(truck, 'Товар вне машины');
-      truck.items.push([String(row[3]), Number(row[8]), Number(row[7])]);
+      truck.items.push([String(row[3]), Number(row[8]), Number(row[7]), Number(row[6])]);
     } else if (/ — итого$/i.test(label)) {
       assert.ok(truck, 'Итог вне машины');
       assert.equal(Number(row[8]), truck.items.reduce((n, item) => n + item[1], 0), 'Итого паллет');
@@ -163,8 +163,8 @@ async function checkTrucks(url, dir) {
         rows: rows._allRows.map(r => ({ sup: r.sup, d: Object.fromEntries(RESUP_DIRS.map(d => [d.key, { need: r.D[d.key].need, ship: r.D[d.key].ship,
           top: r.D[d.key].topUp, roll: r.D[d.key].roll, pal: r.D[d.key].pal, pcs: r.D[d.key].pcs }])), hold: r.hold, rest: r.rest })),
         xlsxPlan: plan.map(p => ({ mp: p.mp, warehouse: p.wh, direction: p.dirName || (p.mp === "ozon" ? "Ozon" : "Wildberries"),
-          trucks: p.trucks.map(t => t.items.map(it => [String(it.sup), it.pal, it.pal * (it.cap || 0)])),
-          dropped: p.dropped.map(t => t.items.map(it => [String(it.sup), it.pal, it.pal * (it.cap || 0)])) })),
+          trucks: p.trucks.map(t => t.items.map(it => [String(it.sup), it.pal, it.pal * (it.cap || 0), bySup[it.sup].sourceFree[p.whKey]])),
+          dropped: p.dropped.map(t => t.items.map(it => [String(it.sup), it.pal, it.pal * (it.cap || 0), bySup[it.sup].sourceFree[p.whKey]])) })),
         plan: plan.map(p => ({ wh: p.whKey, k: p.dir, total: p.total, trucks: p.trucks.map(t => t.items.map(x => x.sup + 'x' + x.pal).join(',')),
           dropped: (p.dropped || []).map(t => t.items.map(x => x.sup + 'x' + x.pal).join(',')) })),
         tot: Object.fromEntries(RESUP_DIRS.map(d => [d.key, rows.reduce((a, r) => a + r.D[d.key].ship, 0)])) };

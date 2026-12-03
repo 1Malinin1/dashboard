@@ -115,9 +115,8 @@
     function ozAssignedBySup(){
       if(_ozAsgCache) return _ozAsgCache;
       const wh=(RD&&RD.warehouse&&RD.warehouse.bySup)||{}, out={};
-      const reserve=RD.whHistory?.[RD.warehouse?.date]?.reserve || {};
-      new Set([...Object.keys(wh),...Object.keys(reserve)]).forEach(s=>{ let sfo=0,cfo=0;
-        [...Object.entries(wh[s]?.wh||{}),...Object.entries(reserve[s]?.wh||{})].forEach(([n,v])=>{ const k=whKey(n);
+      Object.keys(wh).forEach(s=>{ let sfo=0,cfo=0;
+        Object.entries(wh[s]?.wh||{}).forEach(([n,v])=>{ const k=whKey(n);
           if(k==="ozsfo") sfo+=v; else if(k==="ozcfo") cfo+=v; });
         if(sfo+cfo>0) out[s]={sfo,cfo,all:sfo+cfo}; });
       return (_ozAsgCache=out);
@@ -277,6 +276,8 @@
       // а не через catalogFactoryBySku — та карта построена под текущую площадку и на Озоне пуста
       const wbBySup={}; (RD.catalog||[]).forEach(c=>{ const s=(""+(c.supplierCode||"")).trim(); if(s&&!wbBySup[s]) wbBySup[s]=c; });
       const asgAll=ozAssignedBySup();
+      // ЗАП-33: разрешение на два дополнительных склада дано для этого среза.
+      const extraOz=RD.warehouse?.date==="2026-12-03";
       const daysOf=(cov,spd)=> spd>0? cov/spd : (cov>0? Infinity : 0);
       const mkD=(spd,cov)=>({spd,cov,need:0,ship:0,pal:{klin:0,nsk2:0,nsk1:0,msk:0},pcs:{klin:0,nsk2:0,nsk1:0,msk:0},
         topUp:0,roll:0,days:daysOf(cov,spd)});
@@ -290,7 +291,8 @@
         /* `haveTotal` — то, что РЕАЛЬНО можно отгрузить: весь склад МИНУС виртуальные склады Ozon (товар
            уже назначен на Ozon). Клин с 27.10.2026 — обычный склад-источник (ЗАП-08), он в отгрузке. */
         const shared=sharedFreeStock(whB);
-        const haveTotal=shared+whKlin;   // розница Евросиба — не наша для МП (ЗАП-19)
+        const haveTotal=shared+whKlin+(extraOz?whNsk1:0);
+        const sourceFree={klin:whKlin, nsk2:0, nsk1:extraOz?whNsk1:0, msk:shared};
         // Розничный резерв (RETAIL_RESERVE, сейчас 0): сначала Евросиб, недостающее — Нск-1
         const holdNsk2=Math.min(whNsk2,RETAIL_RESERVE);
         const holdNsk1=Math.min(whNsk1,Math.max(0,RETAIL_RESERVE-whNsk2));
@@ -298,8 +300,9 @@
         const retailHold=holdNsk2+holdNsk1;
         const haveShip=haveTotal;
         // товара на площадке нет и продаж нет → стартовая партия (иначе новинки не поехали бы никогда)
-        const isLaunchW = WB_FBO_SUPPLY && w.spd<=0 && w.covered<=0 && haveShip>0;
-        const isLaunchO = o.spd<=0 && o.covered<=0 && shared>0;
+        const isLaunchW = WB_FBO_SUPPLY && w.spd<=0 && w.covered<=0 && shared+whKlin>0;
+        const ozFree=shared+(extraOz?whKlin+whNsk1:0);
+        const isLaunchO = ozSet.has(sup) && o.spd<=0 && o.covered<=0 && ozFree>0;
         const P=(RD&&RD.pallets&&RD.pallets.bySup&&RD.pallets.bySup[sup])||null;
         const palOz=P? (P.oz||0):0, palWb=P? (P.wb||0):0;
         const sp=resupOzSplit(sup, asgAll[sup]);
@@ -313,12 +316,12 @@
           contQty:contBySup[sup]||0,
           wSpd:w.spd, wCov:w.covered, wStock:w.stock, wTransit:w.transit, wDays:w.days,
           oSpd:o.spd, oCov:o.covered, oStock:o.stock, oTransit:o.transit, oDays:o.days,
-          have:(split? have.wb+have.oz : haveTotal), haveShip, retailHold, availNsk1, availNsk2,
+          have:(split? have.wb+have.oz : haveTotal), haveShip, sourceFree, ozFree, retailHold, availNsk1, availNsk2,
           haveWb:have.wb, haveOz:have.oz, split,
           whBy:whB, whMsk, whNsk:whNsk1+whNsk2, whNsk1, whNsk2, whKlin, whOzS, whOzC, whOzAsg, whOther, whRetail:wq.retail,
           china:(chinaBy[sup]||0), onOrder:(orderBy[sup]||0),
           palOz, palWb, isLaunchO, isLaunchW, ozOutShare:sp.outShare, noPal:false,
-          pool:{klin:0, nsk2:0, nsk1:0, msk:shared}, hold:{klin:0,nsk2:0,nsk1:0,msk:0}, D,
+          pool:{...sourceFree,klin:extraOz?whKlin:0}, hold:{klin:0,nsk2:0,nsk1:0,msk:0}, D,
           move:0, moveNeed:0};
       });
       const capOf=(r,k)=> k==="wFbo"? r.palWb : r.palOz;
@@ -350,13 +353,16 @@
       });
       const plan=[];
       topUpTrucks(all, RESUP_OZ, plan);
-      all.forEach(r=>{ r.pool.klin=r.whKlin; });
+      if(!extraOz) all.forEach(r=>{ r.pool.klin=r.whKlin; });
       // ---- ВБ FBO — из того, что осталось после Ozon; товар несобравшихся машин Ozon держим за Ozon ----
       all.forEach(r=>RESUP_WH.forEach(w=>{ r.hold[w]=Math.min(r.hold[w],r.pool[w]); r.pool[w]-=r.hold[w]; }));
+      const fbsAfterOz=all.map(r=>r.pool.nsk1);
+      all.forEach(r=>{ r.pool.nsk1=0; });
       all.forEach(r=>{ const d=r.D.wFbo;
         d.need = !WB_FBO_SUPPLY? 0 : (r.isLaunchW? Math.min(LAUNCH_QTY,r.haveShip) : Math.max(0,Math.ceil(d.spd*RESUPPLY_DAYS-d.cov)));
         take(r,"wFbo",d.need); });
       topUpTrucks(all, ["wFbo"], plan);
+      all.forEach((r,i)=>{ r.pool.nsk1=fbsAfterOz[i]; });
       all.forEach(r=>RESUP_WH.forEach(w=>{ r.pool[w]+=r.hold[w]; }));
       plan.sort((a,b)=>(a.mp==="wb")-(b.mp==="wb") || b.total-a.total);
       // ---- поля строки, которые читают таблица, выгрузка и «Рекомендации» ----
@@ -382,15 +388,14 @@
           : (r.needO>0&&r.palOz>0&&r.needO<r.palOz) ? "нужно меньше паллеты"
           : (r.needO>0&&(r.whNsk1+r.whNsk2+r.whMsk+r.whKlin)>0&&r.palShipO===0&&!r.rollO) ? "на складе меньше паллеты" : "";
         r.ship=r.shipW+r.shipO;
-        r.rest=Math.max(0,(r.whMsk+r.whNsk1+r.whNsk2+r.whKlin+r.whOther)-r.ship);
+        r.rest=Math.max(0,r.haveShip-r.ship);
         r.daysAfterW=r.wSpd>0? (r.wCov+r.shipW)/r.wSpd : (r.wCov+r.shipW>0? Infinity:0);
         r.daysAfterO=r.oSpd>0? (r.oCov+r.shipO)/r.oSpd : (r.oCov+r.shipO>0? Infinity:0);
         r.minDays=Math.min(r.wSpd>0?r.wDays:Infinity, r.oSpd>0?r.oDays:Infinity);
         // статус: «Нет на складе» — нужно, а отгружать нечего (назначенное на Ozon и резерв не в счёт)
-        const haveAll=r.split? r.haveWb+r.haveOz : r.haveShip;
         const mkSt=(nd,days,hv)=> nd<=0? "ok" : (hv<=0? "nostock" : (days<RESUP_URGENT_DAYS? "urgent":"need"));
-        r.stO=mkSt(r.needO,r.oDays,r.split?r.haveOz:haveAll);
-        r.stW=mkSt(r.needW,r.wDays,r.split?r.haveWb:haveAll);
+        r.stO=mkSt(r.needO,r.oDays,r.split?r.haveOz:r.ozFree);
+        r.stW=mkSt(r.needW,r.wDays,r.split?r.haveWb:r.sourceFree.msk+r.whKlin);
         r.status=RESUP_RANK[r.stW]<RESUP_RANK[r.stO]? r.stW : r.stO;
       });
       const out=all.filter(r=> r.needW>0 || r.needO>0 || r.have>0 || r.china>0 || r.onOrder>0 );
@@ -405,7 +410,7 @@
     function truckItems(rows,wh,k){
       const oz=k!=="wFbo";
       return rows.map(r=>({sup:r.sup,name:r.name,pal:(r.D? r.D[k].pal[wh] : 0),days:(r.D? r.D[k].days : 0),
-        cap:(oz? r.palOz : r.palWb),have:r.have})).filter(x=>x.pal>0);
+        cap:(oz? r.palOz : r.palWb),have:r.sourceFree?.[wh]??0})).filter(x=>x.pal>0);
     }
 
     function packTrucks(items){
@@ -514,7 +519,7 @@
           if(add){ add.forEach((pals,r)=>{ shift(r,p,pals,true);
               const ex=t.items.find(x=>x.sup===r.sup);
               if(ex) ex.pal+=pals;
-              else t.items.push({sup:r.sup,name:r.name,cap:capOf(r,p.k),have:r.have,days:r.D[p.k].days,pal:pals});
+              else t.items.push({sup:r.sup,name:r.name,cap:capOf(r,p.k),have:r.sourceFree?.[p.wh]??0,days:r.D[p.k].days,pal:pals});
               t.pallets+=pals; t.free-=pals; });
             kept.push(t); }
           else { t.items.forEach(x=>shift(bySup[x.sup],p,-x.pal,false));
@@ -533,7 +538,7 @@
         if(!add){ t.items.forEach(x=>shift(bySup[x.sup],p,-x.pal,false,true)); return; }
         const nt={pallets:t.pallets,free:PALLETS_PER_TRUCK-t.pallets,items:t.items.map(x=>({...x})),base:t.pallets};
         add.forEach((pals,r)=>{ shift(r,p,pals,true); const ex=nt.items.find(x=>x.sup===r.sup);
-          if(ex) ex.pal+=pals; else nt.items.push({sup:r.sup,name:r.name,cap:capOf(r,p.k),have:r.have,days:r.D[p.k].days,pal:pals});
+          if(ex) ex.pal+=pals; else nt.items.push({sup:r.sup,name:r.name,cap:capOf(r,p.k),have:r.sourceFree?.[p.wh]??0,days:r.D[p.k].days,pal:pals});
           nt.pallets+=pals; nt.free-=pals; });
         const e=entries.get(p); e.kept.push(nt); e.dropped=e.dropped.filter(x=>x!==t);
         // первый заход записал откат — товар поехал, снимаем отметку «не едет» и «держим за Ozon»
