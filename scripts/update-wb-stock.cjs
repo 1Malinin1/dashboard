@@ -1,6 +1,6 @@
 // Обновляет остатки ВБ в каталоге (REAL_DATA.catalog[].wbStock) из отчёта «Остатки на складах».
-// Ключ — «Артикул WB» (fallback «Артикул продавца» = supplierCode). Остаток = «Всего находится
-// на складах» (колонки складов = разбивка этого итога; «в пути до получателей»/«возвраты» — НЕ остаток).
+// Ключ — «Артикул WB» (fallback «Артикул продавца» = supplierCode). С 03.12.2026
+// учитываются склады РФ и отдельная колонка «СК Великий Камень» по правилу ДАН-16.
 // Отчёт — полный снимок: товар, которого в отчёте нет, считаем за 0 (обнуляем, печатаем список).
 // Обновляет RD.meta.stockSnapshotDate. Дальше: node scripts/encrypt.cjs <код>.
 //
@@ -52,14 +52,16 @@ const rfDistricts=stockHeaders.map((h,i)=>district.test(h)?i:-1).filter(i=>i>=0)
 const rfColumns=markedOnly && rfDistricts.length ? rfDistricts : rfTotal>=0?[rfTotal]:rfDistricts;
 const iRF=rfColumns[0]??-1;
 if(markedOnly && iRF<0) throw new Error('В отчёте нет колонок «Склад WB РФ». Снимок остатков сохранён без изменений.');
-if(markedOnly) console.log('В остаток ВБ входят: '+rfColumns.map(i=>H[i]).join(' · '));
 const iAll=H.findIndex(h=>/всего наход/i.test(h));
 const iXway=H.findIndex(h=>/текущий остаток/i.test(h));
 const iStock=iRF>=0? iRF : (iAll>=0? iAll : iXway);
 /* + «СК ВЕЛИКИЙ КАМЕНЬ» (продавец 28.10.2026: «его считай, тк это склад ВБ, но товар находится не в России, и поэтому
    остатки не находятся в общей вкладке „склады РФ“»). Живой склад ВБ (Беларусь), в «Склад WB РФ» не входит:
    на 28.10 там 1 506 шт наших (15.10 — 579). Прибавляем только к «Склад WB РФ» — в «Всего находится» он уже есть. */
-const iLive=!markedOnly && iStock===iRF? H.map((h,i)=>/великий камень/i.test(h)? i : -1).filter(i=>i>=0) : [];
+const stoneHeader=markedOnly ? /^СК Великий Камень$/i : /великий камень/i;
+const iLive=iRF>=0 ? stockHeaders.map((h,i)=>stoneHeader.test(h)?i:-1).filter(i=>i>=0) : [];
+if(markedOnly && iLive.length>1) throw new Error('В отчёте повторяется колонка «СК Великий Камень». Проверьте заголовки.');
+if(markedOnly) console.log('В остаток ВБ входят: '+[...rfColumns,...iLive].map(i=>H[i]).join(' · '));
 const skippedAll=iRF>=0 && iAll>=0;   // в файле есть обе — «Всего находится» осознанно пропущен
 const onlyAll=iRF<0 && iAll>=0;       // «Склад WB РФ» нет вовсе — считаем по «Всего», но предупреждаем
 /* ОСТОРОЖНО С XWAY. Замер 26.08: XWAY дал 76 719 шт, отчёт самого ВБ на следующий день —
@@ -177,9 +179,7 @@ if(isXway){
 if(skippedAll){
   let all=0; RD.catalog.forEach(c=>{ all+=altByWB[''+c.sku]||0; });
   console.log('\nВ файле есть и «Всего находится на складах» — ПРОПУЩЕН осознанно.');
-  console.log('  По нему вышло бы '+Math.round(all).toLocaleString('ru-RU')+' шт против '+newTotal.toLocaleString('ru-RU')+' по «Склад WB РФ».');
-  console.log('  Разница — сгоревшие склады (Коледино/Электросталь/Котовск/Краснодар/Самара):');
-  console.log('  ВБ скрыл по ним остатки, цифры висят, товара за ними нет.');
+  console.log('  Сводная колонка даёт '+Math.round(all).toLocaleString('ru-RU')+' шт, выбранные склады — '+newTotal.toLocaleString('ru-RU')+' шт.');
 }
 if(onlyAll){
   console.log('\n⚠ В ОТЧЁТЕ НЕТ КОЛОНКИ «Склад WB РФ» — взял «Всего находится на складах».');
