@@ -97,6 +97,7 @@ function checkWorkbook(wb, mp, plan, calculatedRows) {
 }
 
 async function checkTrucks(url, dir) {
+  require('./route-regroup.cjs').checkRouteRegroup();
   const S = reportRows(dir);
   return withBrowser(async browser => {
     const page = await browser.newPage({ viewport: { width: 1500, height: 1000 }, acceptDownloads: true });

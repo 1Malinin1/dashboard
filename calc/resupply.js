@@ -470,6 +470,33 @@
         dropped, droppedPallets:dropped.reduce((a,t)=>a+t.pallets,0)};
     }
 
+    // Для каждого числа кодов и базовых паллет храним сочетание с наибольшей
+    // достижимой загрузкой. Больше 33 паллет различать не требуется.
+    function routeCombination(candidates){
+      const size=PALLETS_PER_TRUCK;
+      const best=Array.from({length:MAX_CODES_PER_TRUCK+1},()=>Array(size+1));
+      best[0][0]={load:0};
+      for(const c of candidates){
+        for(let count=MAX_CODES_PER_TRUCK;count>0;count--){
+          best[count-1].forEach((prev,base)=>{
+            const b=Math.min(size,base+c.base), load=Math.min(size,prev.load+c.limit);
+            if(!best[count][b] || load>best[count][b].load)
+              best[count][b]={load,c,prev};
+          });
+        }
+      }
+      for(let base=size;base>=TOPUP_MIN_BASE;base--){
+        for(let count=1;count<=MAX_CODES_PER_TRUCK;count++){
+          let node=best[count][base];
+          if(node?.load!==size) continue;
+          const selected=[];
+          while(node.c){ selected.push(node.c); node=node.prev; }
+          return selected.reverse();
+        }
+      }
+      return [];
+    }
+
     function topUpTrucks(rows, keys, plan){
       const bySup={}; rows.forEach(r=>{ bySup[r.sup]=r; });
       const capOf=(r,k)=> k==="wFbo"? r.palWb : r.palOz;
@@ -487,7 +514,59 @@
         items.forEach(x=>shift(bySup[x.sup],p,-x.pal,false));
         entries.set(p,{kept:[],dropped:[{pallets:p.total,free:0,items:items.map(x=>({...x})),
           why:"база "+p.total+" палл. меньше "+TOPUP_MIN_BASE}]}); });
-      const retry=[];
+      function regroup(p,entry){
+        const pending=new Map();
+        for(const t of entry.dropped) for(const x of t.items){
+          const prev=pending.get(x.sup);
+          if(prev) prev.pal+=x.pal;
+          else pending.set(x.sup,{...x});
+        }
+        let remaining=[...pending.values()].reduce((sum,x)=>sum+x.pal,0);
+        while(remaining>=TOPUP_MIN_BASE){
+          const candidates=[];
+          for(const r of rows){
+            const cap=capOf(r,p.k), d=r.D[p.k];
+            if(!(cap>0)) continue;
+            const free=Math.floor(r.pool[p.wh]/cap);
+            if(free<=0) continue;
+            const need=Math.max(0,Math.ceil((d.need-d.ship)/cap));
+            const base=Math.min(free,pending.get(r.sup)?.pal||0,need);
+            const extraRoom=Math.floor((TOPUP_MAX_DAYS*d.spd-d.cov-d.ship)/cap);
+            const limit=Math.min(free,Math.max(base,d.spd>0?extraRoom:0));
+            if(limit>0) candidates.push({r,base,limit,days:d.days});
+          }
+          candidates.sort((a,b)=>a.days-b.days || String(a.r.sup).localeCompare(String(b.r.sup)));
+          const selected=routeCombination(candidates);
+          if(!selected.length) break;
+          const t={items:[],free:PALLETS_PER_TRUCK,pallets:0};
+          function put(r,pals,top){
+            shift(r,p,pals,top);
+            const x=t.items.find(x=>x.sup===r.sup);
+            if(x) x.pal+=pals;
+            else t.items.push({sup:r.sup,name:r.name,cap:capOf(r,p.k),have:r.sourceFree[p.wh],days:r.D[p.k].days,pal:pals});
+            t.free-=pals; t.pallets+=pals;
+          }
+          for(const c of selected){
+            const pals=Math.min(c.base,t.free);
+            if(!pals) continue;
+            put(c.r,pals,false);
+            const qty=pals*capOf(c.r,p.k);
+            pending.get(c.r.sup).pal-=pals; remaining-=pals;
+            c.r.D[p.k].roll-=qty;
+            if(p.k!=="wFbo") c.r.hold[p.wh]-=qty;
+          }
+          t.base=t.pallets;
+          if(t.free){
+            const add=truckFill(selected.map(c=>c.r),p,t);
+            if(!add) throw new Error("Не сошлась вместимость машины для "+p.wh+" → "+p.k);
+            add.forEach((pals,r)=>put(r,pals,true));
+          }
+          entry.kept.push(t);
+        }
+        const items=[...pending.values()].filter(x=>x.pal>0);
+        entry.dropped=items.length?[{items,pallets:remaining,free:0,
+          why:"остаток направления после подбора до 6 кодов"}]:[];
+      }
       pairs.forEach(p=>{ if(p.total<TOPUP_MIN_BASE) return;
         const trucks=packTrucks(truckItems(rows,p.wh,p.k)), kept=[], dropped=[];
         trucks.forEach((t,ti)=>{
@@ -525,26 +604,17 @@
           else { t.items.forEach(x=>shift(bySup[x.sup],p,-x.pal,false));
             const dt={...t, why: t.pallets<TOPUP_MIN_BASE? "база "+t.pallets+" палл. меньше "+TOPUP_MIN_BASE
               : "нечем добить товаром до "+Math.round(TOPUP_MAX_DAYS/30)+" мес"};
-            dropped.push(dt); if(t.pallets>=TOPUP_MIN_BASE) retry.push({p,t:dt}); }
+            dropped.push(dt); }
         });
-        entries.set(p,{kept,dropped});
+        const entry={kept,dropped};
+        entries.set(p,entry);
+        regroup(p,entry);
       });
-      // второй заход: после снятия несобравшихся машин на складе мог освободиться товар для добора
-      retry.forEach(({p,t})=>{
-        if(!t.items.every(x=>{ const r=bySup[x.sup]; return r.pool[p.wh]>=x.pal*capOf(r,p.k); })) return;
-        t.items.forEach(x=>shift(bySup[x.sup],p,x.pal,false));
-        const add=truckFill(rows,p,{items:t.items,pallets:t.pallets});
-        // не добить и во второй раз — тихий откат: «не едет» и «держим за Ozon» записаны первым заходом
-        if(!add){ t.items.forEach(x=>shift(bySup[x.sup],p,-x.pal,false,true)); return; }
-        const nt={pallets:t.pallets,free:PALLETS_PER_TRUCK-t.pallets,items:t.items.map(x=>({...x})),base:t.pallets};
-        add.forEach((pals,r)=>{ shift(r,p,pals,true); const ex=nt.items.find(x=>x.sup===r.sup);
-          if(ex) ex.pal+=pals; else nt.items.push({sup:r.sup,name:r.name,cap:capOf(r,p.k),have:r.sourceFree?.[p.wh]??0,days:r.D[p.k].days,pal:pals});
-          nt.pallets+=pals; nt.free-=pals; });
-        const e=entries.get(p); e.kept.push(nt); e.dropped=e.dropped.filter(x=>x!==t);
-        // первый заход записал откат — товар поехал, снимаем отметку «не едет» и «держим за Ozon»
-        t.items.forEach(x=>{ const r=bySup[x.sup], q=x.pal*capOf(r,p.k); r.D[p.k].roll-=q;
-          if(p.k!=="wFbo") r.hold[p.wh]=Math.max(0,r.hold[p.wh]-q); });
-      });
+      // Другие направления могли освободить товар для добора.
+      for(const p of pairs){
+        const e=entries.get(p);
+        if(e && e.dropped.length && p.total>=TOPUP_MIN_BASE) regroup(p,e);
+      }
       pairs.forEach(p=>{ const e=entries.get(p); if(e) plan.push(truckPlanEntry(p.wh,p.k,e.kept,e.dropped)); });
     }
 

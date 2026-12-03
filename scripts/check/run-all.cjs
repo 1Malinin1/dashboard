@@ -23,7 +23,7 @@ async function main() {
       }
     }
     if (failed.length) throw new Error('Не прошли проверки: ' + failed.join(', '));
-  }, dir));
+  }, dir), process.env.OUT_DIR);
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

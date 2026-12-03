@@ -2165,7 +2165,7 @@
 <!-- ОБЩИЕ РАСЧЁТЫ — один файл и для сайта, и для scripts/*.cjs (30.10.2026, «тихие ошибки»). ?v= ставит
      scripts/stamp-build.cjs (git-хук) по содержимому файла: изменился расчёт — меняется адрес и build страницы. -->
 <script src="calc/ozon-fin.js?v=ad42ff678d"></script>
-<script src="calc/resupply.js?v=3adc8e0406"></script>
+<script src="calc/resupply.js?v=aeefa3fdb0"></script>
 <script>
 /* =========================================================================
    ФОРМАТ ЧИСЕЛ
@@ -4961,8 +4961,9 @@ function exportResupplyXLSX(){
       tData.push(["","",B(label+" — итого"),"",B(t.items.length+" кодов"),"",B(qty),B(t.pallets)]);
       tData.push(["","","","","","","",""]);                       // разделитель между машинами
     });
+    const basePal=p.trucks.reduce((s,t)=>s+(t.base??t.pallets),0)+p.droppedPallets;
     tData.push(["",B(p.wh+" → "+mpN),B("ВСЕГО по направлению"),"",
-      B(p.trucks.filter(t=>t.pallets>=PALLETS_PER_TRUCK).length+" полных машин"),"",B(dirQty),B(dirPal)]);
+      B("База "+basePal+" палл. · едет "+dirPal+" палл. ("+p.full+" маш.) · осталось "+p.droppedPallets+" палл."),"",B(dirQty),B(dirPal)]);
     // неполных машин не бывает: то, что до полной не добить, не едет — но в файле видно, что осталось
     (p.dropped||[]).forEach(t=>{ let qty=0;
       t.items.forEach((it,j)=>{ const q=it.pal*(it.cap||0); qty+=q;
