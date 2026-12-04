@@ -10203,19 +10203,20 @@ function renderHomeOzon(){
   document.getElementById("homeEmpty").hidden=true;
   document.getElementById("homeContent").hidden=false;
   const allDates=[...new Set(rows.map(r=>r.date))].sort();
-  const bo=ozBuyoutFor(allDates[allDates.length-1]);   // тот процент, что реально применён к свежим дням
+  const lastDay=allDates[allDates.length-1];
+  const bo=ozBuyoutFor(lastDay);   // тот процент, что реально применён к свежим дням
   const boH=ozBuyoutHist();
   const rbFrom=ozRevBaseFrom(), rbK=rbFrom? ozRevK(rbFrom) : 1;
-  fresh.innerHTML=`<span class="dot"></span>Ozon · заказы по ${fmtDateLong(allDates[allDates.length-1])}`
+  fresh.innerHTML=`<span class="dot"></span>Ozon · заказы по ${fmtDateLong(lastDay)}`
     +` · история с ${fmtDateLong(allDates[0])} · <b>ОЦЕНКА</b>: выручка = заказано × ${(bo*100).toFixed(1).replace(".",",")}% выкупа`
     +(boH? ` (замер ${fmtDateLong(boH[boH.length-1].from)} – ${fmtDateLong(boH[boH.length-1].to)}, от закрытых заказов)` : "")+`,`
     // ставка рекламы — ПРИМЕНЁННАЯ (из отчёта юнит-экономики), а не запасная T.ads из тарифа;
     // если последний день покрыт отчётом «Оплата за заказ», ставки там нет вовсе — только факт
-    +(ozOrderFeeOn(allDates[allDates.length-1]) || allDates[allDates.length-1]>=OZ_FEE_REPORT_ONLY_FROM
-      ? ` площадка забирает ${ozFixedRate().toFixed(1).replace(".",",")}% тарифа по вашим ИУ + реклама <b>по факту</b>`
-        +` (выгрузка XWAY + оплата за заказ по отчёту Ozon)`
-      : ` площадка забирает ${(ozFixedRate()+ozAdRateFor(allDates[allDates.length-1])).toFixed(1).replace(".",",")}% по вашим ИУ`
-        +` (${ozFixedRate().toFixed(1).replace(".",",")}% тариф + реклама ${ozAdRateFor(allDates[allDates.length-1]).toFixed(2).replace(".",",")}% по отчёту юнит-экономики)`)
+    +(ozOrderFeeOn(lastDay) || lastDay>=OZ_FEE_REPORT_ONLY_FROM
+      ? ` прибыль рассчитана по тарифу ИУ ${ozFixedRate().toFixed(1).replace(".",",")}% с учётом загруженных рекламных расходов XWAY и Ozon`
+        +(ozAdSpendPartIdx(lastDay)<0? ` · за ${fmtDateLong(lastDay)} расходы XWAY ещё не загружены` : "")
+      : ` площадка забирает ${(ozFixedRate()+ozAdRateFor(lastDay)).toFixed(1).replace(".",",")}% по вашим ИУ`
+        +` (${ozFixedRate().toFixed(1).replace(".",",")}% тариф + реклама ${ozAdRateFor(lastDay).toFixed(2).replace(".",",")}% по отчёту юнит-экономики)`)
     // по части товаров реклама идёт ПО ФАКТУ выгрузки XWAY — молчать об этом нельзя, у них другая экономика
     +(ozAdFactNote()||"")
     // база выручки сменилась с даты — молча этого показывать нельзя, цифры до и после несопоставимы
@@ -10261,7 +10262,7 @@ function renderHomeOzon(){
     ["Логистика",T.logistics],["Возвраты",T.returns],["Платное размещение",T.placement]]
     .filter(x=>x[1]>0);
   document.getElementById("homeKpis").innerHTML=[
-    {lbl:"Прибыль за период",val:rub(now.profit),hero:true,
+    {lbl:"Прибыль за период (оценка)",val:rub(now.profit),hero:true,
      valColor:now.profit>=0?"var(--good-txt)":"var(--crit-txt)",
      delta:dlt(now.profit,prev&&prev.profit),
      tip:`<div class="t-hd">Прибыль Ozon — как считается</div>`
