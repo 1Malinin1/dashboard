@@ -6,6 +6,7 @@
 'use strict';
 const fs=require('fs'),vm=require('vm'),path=require('path');
 const XLSX=require('./node_modules/xlsx');
+const {SALE_MODEL_FROM}=require('../calc/ozon-fin.js');
 const ROOT=path.join(__dirname,'..'), OUT=path.join(ROOT,'decrypted');
 let files=process.argv.slice(2);
 const RESET=files.includes('--reset'); files=files.filter(f=>f!=='--reset');
@@ -19,7 +20,7 @@ const OUR=require('./lib/our-codes.cjs')(ctx.__RD);
 function num(v){const n=parseFloat((''+v).replace(/\s/g,'').replace(',','.'));return isNaN(n)?0:n;}
 function load(f){ if(f.endsWith('.csv')){const t=fs.readFileSync(f,'utf8');const sep=(t.split(/\r?\n/)[0].split(';').length>2)?';':',';/* raw:true — даты остаются ТЕКСТОМ. Без него SheetJS сам читает «05.11.2026 10:40» как
      5 мая/11 мая (М.Д) ещё до detectFmt — так 06.11.2026 день 05.11 лёг 11 мая. */
-  return XLSX.read(t,{type:'string',FS:sep,raw:true});}
+  return XLSX.read(t.replace(/^\uFEFF/,''),{type:'string',FS:sep,raw:true});}
   return XLSX.read(fs.readFileSync(f),{type:'buffer',cellStyles:false,cellFormula:false}); }
 // Разделитель даты бывает и «/» (7/24/26), и «.» (22.07.2026) — зависит от выгрузки.
 // Порядок полей (MD/DM) определяется отдельно, пофайлово, через detectFmt.
@@ -55,6 +56,7 @@ function detectFmt(strs){
 // ниже, по сохранённому в своде списку ключей.
 const rowsByKey=new Map();
 const newDates=new Set();
+const skuByShipment=new Map();
 let ours=0;
 for(const f of files){
   const wb=load(f);const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:false,defval:''});
@@ -64,7 +66,8 @@ for(const f of files){
      Ищем по списку имён: молча взять первую попавшуюся нельзя — если ни одна не найдётся,
      деньги залились бы нулями, а штуки нет, и день выглядел бы как «продажи без выручки».
      Именно так и случилось 08.09: 339 шт при 0 ₽. Поэтому ниже стоит явная ошибка. */
-  const PRICE_COLS=['Ваша цена','Предельная цена'];
+  const tariffNames=['Сумма для расчета тарифа','Сумма для расчёта тарифа'];
+  const PRICE_COLS=[...tariffNames,'Ваша цена','Предельная цена'];
   let iPrice=-1, priceCol=null;
   for(const n of PRICE_COLS){ const i=H.indexOf(n); if(i>=0){ iPrice=i; priceCol=n; break; } }
   if(iPrice<0) throw new Error('не нашёл колонку цены в '+path.basename(f)
@@ -79,15 +82,48 @@ for(const f of files){
      Что реально изменилось 31.08 — воронка Ozon перешла на «цену реализации» (70,7–75,2%
      от потолка при совпадающих штуках). Наш ряд заказов остаётся на потолке до финотчёта. */
   const iPaid=H.indexOf('Оплачено покупателем');
+  const fresh=tariffNames.includes(priceCol);
+  if(fresh){
+    if([iPaid,iQty,iArt,iSku,iOtpr,iAcc].includes(-1))throw Error('Неполная схема заказов Ozon');
+    for(const r of rows.slice(1)){
+      const shipment=String(r[iOtpr]).trim();
+      if(!skuByShipment.has(shipment))skuByShipment.set(shipment,new Set());
+      skuByShipment.get(shipment).add(String(r[iSku]).trim());
+    }
+  }
+  function amount(r,idx,line){
+    const raw=String(r[idx]??'').trim().replace(/\s/g,'').replace(',','.');
+    if(!/^\d+(?:\.\d{1,2})?$/.test(raw)||!Number.isFinite(Number(raw))||Number(raw)<=0)
+      throw Error('Строка '+line+', артикул '+r[iArt]+': неверное значение «'+H[idx]+'» = «'+r[idx]+'»');
+    return Number(raw);
+  }
   // берём УНИКАЛЬНЫЕ строки дат по всему файлу — так формат определяется надёжно
   const dset=new Set();for(let i=1;i<rows.length;i++){const s=(''+(rows[i][iAcc]||'')).trim().split(' ')[0];if(s)dset.add(s);}
   const fmt=detectFmt([...dset]);
   for(let i=1;i<rows.length;i++){const r=rows[i];const a=(''+(r[iArt]||'')).trim();if(!OUR.take(a))continue;
-    const key=(''+(r[iOtpr]||''))+'|'+(''+(r[iSku]||''));if(rowsByKey.has(key))continue;
-    const o=parts(r[iAcc],fmt);if(!o)continue;const d=iso(o);newDates.add(d);
-    const q=num(r[iQty])||1, st=(''+(r[iStatus]||'')).trim(), rub=num(r[iPrice]);  // цена заказа (см. PRICE_COLS)
-    const paid=iPaid>=0? num(r[iPaid]) : 0;                                       // фактически оплачено
-    rowsByKey.set(key,{d,a,q,st,rub,paid}); ours++;
+    const shipment=String(r[iOtpr]).trim();
+    const rub=amount(r,iPrice,i+1);
+    if(fresh){
+      for(const field of PRICE_COLS){const j=H.indexOf(field);if(j>=0 && j!==iPrice && amount(r,j,i+1)!==rub)throw Error('Строка '+(i+1)+': расходятся цены продавца');}
+      if(!shipment||!String(r[iSku]).trim()||Number(r[iQty])!==1||skuByShipment.get(shipment).size!==1)
+        throw Error('Строка '+(i+1)+', артикул '+a+': требуется детализация по SKU и единице');
+      if(H.includes('Код валюты покупателя') && r[H.indexOf('Код валюты покупателя')]!=='RUB')throw Error('Строка '+(i+1)+': другая валюта покупателя');
+    }
+    const key=shipment+'|'+String(r[iSku]||'').trim();
+    const o=parts(r[iAcc],fmt);
+    if(!o && fresh)throw Error('Строка '+(i+1)+', отправление '+shipment+': неизвестная дата заказа');
+    if(!o)continue;
+    const d=iso(o);newDates.add(d);
+    if(d>=SALE_MODEL_FROM && !fresh)throw Error('Ozon '+d+' / '+a+': для расчёта нужны тарифная сумма и цена реализации из свежей выгрузки.');
+    const q=num(r[iQty])||1, st=(''+(r[iStatus]||'')).trim();
+    const paid=fresh?amount(r,iPaid,i+1):iPaid>=0?num(r[iPaid]):0;
+    const prior=rowsByKey.get(key);
+    if(prior){
+      if(fresh && (d!==prior.d || a!==prior.a || rub!==prior.rub || paid!==prior.paid || q!==prior.q))
+        throw Error('Разные суммы или товар у отправления '+key);
+      continue;
+    }
+    rowsByKey.set(key,{d,a,q,st,rub,paid,fresh}); ours++;
   }
   process.stderr.write('.'+f.split('/').pop().slice(0,8)+'('+fmt+')');
 }
@@ -99,19 +135,34 @@ for(const f of files){
 // один и тот же файл можно грузить сколько угодно раз, части склеиваются без потерь.
 // Флаг --reset очищает накопитель (нужен, если WB/Озон прислали исправленную историю).
 const outPath=path.join(OUT,'ozon-orders.json');
-let ex={}; try{ if(!RESET && fs.existsSync(outPath)) ex=JSON.parse(fs.readFileSync(outPath,'utf8')); }catch(e){ ex={}; }
+const ex=!RESET && fs.existsSync(outPath)?JSON.parse(fs.readFileSync(outPath,'utf8')):{};
 const M={
   byDateArt:Object.assign({},ex.byDateArt||{}), byDateArtNet:Object.assign({},ex.byDateArtNet||{}),
   byDateArtRub:Object.assign({},ex.byDateArtRub||{}), byDateArtPaid:Object.assign({},ex.byDateArtPaid||{}), byDateArtBuyRub:Object.assign({},ex.byDateArtBuyRub||{}),
   byDate:Object.assign({},ex.byDate||{}), byDateNet:Object.assign({},ex.byDateNet||{}),
   statuses:Object.assign({},ex.statuses||{}),
+  salePrices:ex.salePrices||{},
 };
 const known=new Set(ex.keys||[]);
+// Обновлённую форму выгружают и за прошлые дни. Копейки принадлежат
+// данным этой формы, независимо от даты принятия заказа.
+const exactDates=new Set(ex.exactOrderMoneyDates||[]);
 let skipped=0;
 for(const [key,rec] of rowsByKey){
+  if(rec.d>=SALE_MODEL_FROM){
+    if(skuByShipment.get(key.split('|')[0])?.size!==1)
+      throw Error('Несколько SKU в отправлении '+key+' — нужна детализация сумм');
+    const day=M.salePrices[rec.d]??={};
+    const prices=day[rec.a]??={};
+    const line=[Math.round(rec.rub*100),Math.round(rec.paid*100)];
+    if(prices[key] && (prices[key][0]!==line[0] || prices[key][1]!==line[1]))
+      throw Error('Изменилась ранее загруженная цена заказа '+rec.d+' / '+key);
+    prices[key]??=line;
+  }
   if(known.has(key)){ skipped++; continue; }
   known.add(key);
   const {d,a,q,st,rub,paid}=rec;
+  if(rec.fresh) exactDates.add(d);
   M.byDate[d]=(M.byDate[d]||0)+q; M.byDateArt[d+'_'+a]=(M.byDateArt[d+'_'+a]||0)+q;
   M.byDateArtRub[d+'_'+a]=(M.byDateArtRub[d+'_'+a]||0)+rub;
   M.byDateArtPaid[d+'_'+a]=(M.byDateArtPaid[d+'_'+a]||0)+(paid||0);
@@ -120,6 +171,7 @@ for(const [key,rec] of rowsByKey){
   M.statuses[st]=(M.statuses[st]||0)+q;
 }
 M.keys=[...known];
+if(exactDates.size) M.exactOrderMoneyDates=[...exactDates].sort();
 // perArt/perArtNet пересобираем из по-дневных карт (кросс-датные — иначе накопится задвоение)
 M.perArt={}; for(const [k,v] of Object.entries(M.byDateArt)){ const a=k.slice(11); M.perArt[a]=(M.perArt[a]||0)+v; }
 M.perArtNet={}; for(const [k,v] of Object.entries(M.byDateArtNet)){ const a=k.slice(11); M.perArtNet[a]=(M.perArtNet[a]||0)+v; }

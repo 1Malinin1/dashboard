@@ -28,6 +28,28 @@
 (function (root) {
   'use strict';
   const FEE_REPORT_ONLY_FROM = '2026-10-01';
+  const SALE_MODEL_FROM = '2026-12-01';
+
+  // Все три суммы — копейки одной позиции. Нижний предел применяется до суммирования.
+  function saleFeeCents(cap, paid, partner, rate) {
+    const basisPoints = Math.round(rate * 100);
+    const maximum = cap * basisPoints;
+    return Math.round(Math.max(maximum / 100, maximum - (cap - paid - partner) * 10000) / 10000);
+  }
+
+  function estimateSales(lines, quantity, amounts, terms, buyout, label) {
+    let cap = 0, paid = 0, partners = 0, commission = 0;
+    const orders = Object.values(lines || {});
+    for (const [base, price, partner = 0] of orders) {
+      if (![base, price, partner].every(Number.isSafeInteger) || base <= 0 || price <= 0 || partner < 0)
+        throw Error('Ozon: неверная сумма заказа, ' + label);
+      cap += base; paid += price; partners += partner;
+      commission += saleFeeCents(base, price, partner, terms.commission);
+    }
+    if (orders.length !== quantity || cap !== Math.round(amounts[0] * 100) || paid !== Math.round(amounts[2] * 100))
+      throw Error('Ozon: суммы или количество не совпали с детализацией заказов, ' + label);
+    return { revenue: (paid + partners) / 100 * buyout, saleFee: commission / 100 * buyout };
+  }
 
   /* БАЗА ВЫРУЧКИ С ДАТЫ (revBase) — правило выключено (applied!==true), но механизм оставлен: включается
      одним флагом в снимке. Пересчёт делается ОДИН раз прямо в orderSeries.money (ту же карту читают
@@ -117,12 +139,18 @@
         arts.forEach(a => {
           const ordRub = (m[a] && m[a][0]) || 0, ordQty = (byArt[a] && byArt[a][i]) || 0;
           if (!ordRub && !ordQty) return;
-          const rev = ordRub * bo, qty = ordQty * bo;
+          const tariffRevenue = ordRub * bo, qty = ordQty * bo;
+          const sale = d >= SALE_MODEL_FROM
+            ? estimateSales(S.salePrices?.[d]?.[a], ordQty, m[a] || [], T, bo, d + ' / ' + a) : null;
+          const rev = sale ? sale.revenue : tariffRevenue;
           const cp = costAt(a, d), cogs = cp != null ? qty * cp : 0;
-          const ads = fo ? (fd[a] || 0) : rev * adRate / 100, mpFee = rev * fixedRate / 100 + ads;
+          const ads = fo ? (fd[a] || 0) : tariffRevenue * adRate / 100;
+          const services = sale ? tariffRevenue * (fixedRate - T.commission) / 100 : 0;
+          const mpFee = (sale ? sale.saleFee + services : rev * fixedRate / 100) + ads;
           const e = meta[a] || {};
           made.add(a);
           out.push({ date: d, sku: a, sup: a, name: e.name || a, category: e.cat || '', wbCategory: e.wbCat || '',
+            ...(sale ? {tariffRevenue, saleFee: sale.saleFee, services, estimated: true} : {}),
             ordRub, ordQty, revenue: rev, qty, cogs, hasCost: cp != null, mpFee, ad: ads,
             // состав рекламы: adX — XWAY, fee — факт «Оплаты за заказ», adBase — модельная ставка; ad = adX + fee + adBase
             fee: fo ? (fd[a] || 0) : 0, feeFact: fo, adX: 0, adBase: fo ? 0 : ads, profit: rev - mpFee - cogs });
@@ -151,18 +179,19 @@
           if (!arr || !arr.length) {
             out.push(Object.assign(blank(last, sku), { mpFee: spend, ad: spend, adFact: true, adX: spend, adBase: 0, fee: 0, feeFact: feeOn(last), profit: -spend }));
             return; }
-          const tot = arr.reduce((a, r) => a + r.revenue, 0);
+          const tot = arr.reduce((a, r) => a + (r.tariffRevenue ?? r.revenue), 0);
           const addBase = ozz[sku] == null;                 // оплата за заказ выключена → модельная ставка сверху (только без отчёта)
           let host = null;
           if (tot <= 0) { host = arr.find(r => r.date === last) || null;
             if (!host) { host = Object.assign(blank(last, sku), { mpFee: 0, ad: 0, adX: 0, adBase: 0, fee: 0, feeFact: false, profit: 0 });
               out.push(host); arr.push(host); } }
           arr.forEach(r => {
-            const share = tot > 0 ? r.revenue / tot : (r === host ? 1 : 0);
-            const base = r.feeFact ? (r.fee || 0) : (addBase ? r.revenue * adRateFor(r.date) / 100 : 0);
+            const adBasis = r.tariffRevenue ?? r.revenue;
+            const share = tot > 0 ? adBasis / tot : (r === host ? 1 : 0);
+            const base = r.feeFact ? (r.fee || 0) : (addBase ? adBasis * adRateFor(r.date) / 100 : 0);
             const ad = spend * share + base;
             r.ad = ad; r.adFact = true; r.adX = spend * share; r.adBase = r.feeFact ? 0 : base;
-            r.mpFee = r.revenue * fixedRate / 100 + ad;
+            r.mpFee = (r.estimated ? r.saleFee + r.services : r.revenue * fixedRate / 100) + ad;
             r.profit = r.revenue - r.mpFee - r.cogs;
           });
         });
@@ -182,7 +211,7 @@
       ozzOn: ozz, buyoutHist: BOH, buyoutFor, costMap: { now: costNow, hist: costHist }, costAt, rows, aggregate };
   }
 
-  const api = { FEE_REPORT_ONLY_FROM, create, applyRevBase, revBase, revK };
+  const api = { FEE_REPORT_ONLY_FROM, SALE_MODEL_FROM, saleFeeCents, create, applyRevBase, revBase, revK };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.OzFin = api;
 })(typeof window !== 'undefined' ? window : this);

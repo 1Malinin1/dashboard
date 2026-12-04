@@ -32,10 +32,20 @@ async function checkOzon(url, dir) {
       out.oct14 = sum('2026-10-01', '2026-10-14');            // опорная цифра 15.10.2026: реклама 1 242 047
       out.sep = sum('2026-09-01', '2026-09-30');
       out.aug = sum('2026-08-01', '2026-08-31');
-      // инвариант: mpFee = выручка × фикс + реклама — по каждой строке
+      // Декабрьская комиссия считается отдельно по отправлениям, затем применяется выкуп.
       out.mpBad = rows.filter(r => {
-        const difference = r.mpFee - (r.revenue * fixed / 100 + r.ad);
-        return !Number.isFinite(difference) || Math.abs(difference) > 0.01;
+        let charges=r.revenue*fixed/100;
+        if(r.date>=OzFin.SALE_MODEL_FROM && r.ordQty){
+          const lines=Object.values(RD.ozon.orderSeries.salePrices[r.date][r.sku]);
+          const rate=ozTerms().commission/100, bo=ozBuyoutFor(r.date);
+          const sum=(f)=>lines.reduce((s,line)=>s+f(...line),0)/100*bo;
+          const realized=sum((cap,paid,partner=0)=>paid+partner);
+          const fee=sum((cap,paid,partner=0)=>Math.round(Math.max(cap*rate*.01,paid+partner-cap*(1-rate))+1e-8));
+          charges=fee+r.ordRub*bo*(fixed-ozTerms().commission)/100;
+          if(!r.estimated || Math.abs(r.revenue-realized)>.01 || Math.abs(r.saleFee-fee)>.01)return true;
+        }
+        return !Number.isFinite(r.mpFee+r.profit) || Math.abs(r.mpFee-charges-r.ad)>.01
+          || Math.abs(r.profit-r.revenue+r.mpFee+r.cogs)>.01;
       }).length;
       // инвариант: Σ ad за дни с отчётом = Σ XWAY + Σ списаний отчёта
       let xw = 0; ozAdSpendParts().forEach(p => { if (p.from >= feeFrom && p.to <= feeTo) Object.values(p.bySup).forEach(v => xw += v); });

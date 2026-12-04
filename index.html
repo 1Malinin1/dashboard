@@ -2164,7 +2164,7 @@
 
 <!-- ОБЩИЕ РАСЧЁТЫ — один файл и для сайта, и для scripts/*.cjs (30.10.2026, «тихие ошибки»). ?v= ставит
      scripts/stamp-build.cjs (git-хук) по содержимому файла: изменился расчёт — меняется адрес и build страницы. -->
-<script src="calc/ozon-fin.js?v=ad42ff678d"></script>
+<script src="calc/ozon-fin.js?v=0e23d25899"></script>
 <script src="calc/resupply.js?v=aeefa3fdb0"></script>
 <script>
 /* =========================================================================
@@ -6634,6 +6634,11 @@ function ozAdRateFor(date){ return ozCalc().adRateFor(date); }
 /* Фиксированная часть тарифа = всё, КРОМЕ рекламы. Premium и прочее (1,4%) сюда входит
    всегда: в отчёте Ozon её нет ни строкой, и продавец подтвердил — «считать по умолчанию». */
 function ozFixedRate(){ return ozCalc().fixedRate; }
+function ozProfitMethod(dates){
+  return dates.some(d=>d>=OzFin.SALE_MODEL_FROM)
+    ? "С 1 декабря реализация включает оплату покупателя и известные выплаты партнёров. Плата за продажу учитывает скидку по каждому заказу. Выкуп и прочие услуги оценены."
+    : "Выручка по предельной цене с учётом выкупа, удержания по тарифу ИУ.";
+}
 /* ФАКТ РАСХОДА НА РЕКЛАМУ ПЕРЕКРЫВАЕТ СТАВКУ — НО ТОЛЬКО У СВОИХ ТОВАРОВ И ДАТ
    (решение продавца 17.09.2026: «по умолчанию затраты на продвижение по всем товарам
    ты берёшь согласно нашей проверки юнитки за август, но … если в отчёте с xway будет
@@ -6762,7 +6767,8 @@ function ozFinBySku(rows){
   const m={};
   rows.forEach(r=>{ let b=m[r.sku];
     if(!b) b=m[r.sku]={sku:r.sku, name:r.name, category:r.category, ordRub:0, ordQty:0,
-      revenue:0, qty:0, cogs:0, mpFee:0, ad:0, profit:0, hasCost:r.hasCost};
+      revenue:0, tariffRevenue:0, qty:0, cogs:0, mpFee:0, ad:0, profit:0, hasCost:r.hasCost};
+    b.tariffRevenue+=r.tariffRevenue??r.revenue;
     b.ordRub+=r.ordRub; b.ordQty+=r.ordQty; b.revenue+=r.revenue; b.qty+=r.qty;
     b.cogs+=r.cogs; b.mpFee+=r.mpFee; b.ad+=r.ad; b.profit+=r.profit;
     if(!r.hasCost) b.hasCost=false; });
@@ -8648,13 +8654,15 @@ function ozAdRows(Wn){
   const by={};
   // fee — ФАКТ оплаты за заказ из отчёта Ozon (дни, за которые он загружен), см. ozOrderFeeOn
   // revNC — выручка дней, где у товара нет себестоимости: безубыточный ДРР по ним был бы фантомом (≈ 100% − тариф)
-  fin.forEach(r=>{ const e=by[r.sku]||(by[r.sku]={ordRub:0,rev:0,qty:0,oq:0,cogs:0,spend:0,fee:0,revNC:0});
-    e.ordRub+=r.ordRub; e.rev+=r.revenue; e.qty+=r.qty; e.oq+=r.ordQty||0; e.cogs+=r.cogs||0;
-    if(!r.hasCost) e.revNC+=r.revenue||0;
+  fin.forEach(r=>{ const e=by[r.sku]||(by[r.sku]={ordRub:0,rev:0,qty:0,oq:0,cogs:0,spend:0,fee:0,revNC:0,preAdProfit:0});
+    const basis=r.tariffRevenue??r.revenue;
+    e.ordRub+=r.ordRub; e.rev+=basis; e.qty+=r.qty; e.oq+=r.ordQty||0; e.cogs+=r.cogs||0;
+    if(!r.hasCost) e.revNC+=basis;
+    else e.preAdProfit+=r.profit+r.ad;
     e.spend+=r.ad; if(r.feeFact) e.fee+=(r.fee||0); });
   const cat={}; (O.catalog||[]).forEach(c=>cat[""+c.sku]=c);
   const keys=new Set([...Object.keys(by), ...Object.keys(fact), ...Object.keys(cat)]);
-  const FXr=ozFixedRate(), rows=[];
+  const rows=[];
   keys.forEach(sup=>{
     const a=by[sup]||{ordRub:0,rev:0,qty:0,oq:0,cogs:0,spend:0,fee:0,revNC:0}, c=cat[sup], e=M[sup]||{};
     rows.push({sup, ozonSku:(c&&c.ozonSku)||null, name:(c&&c.name)||sup, cat:(c&&c.category)||"",
@@ -8662,18 +8670,17 @@ function ozAdRows(Wn){
       spend:a.spend, spendFact:fact[sup]||0, spendFee:a.fee,
       spendRate:Math.max(0,a.spend-(fact[sup]||0)-a.fee),
       isFact:(fact[sup]||0)>0,
-      ordRub:a.ordRub, rev:a.rev, qty:a.qty, oq:a.oq, cogs:a.cogs, revNC:a.revNC,
+      ordRub:a.ordRub, rev:a.rev, qty:a.qty, oq:a.oq, cogs:a.cogs, revNC:a.revNC, preAdProfit:a.preAdProfit||0,
       stock:(c&&c.ozStock)||0, days:nDays});
   });
   rows.forEach(r=>{ r.drr = r.rev>0? r.spend/r.rev*100 : (r.spend>0? Infinity : 0);
     r.cpo = r.oq>0? r.spend/r.oq : (r.spend>0? Infinity : 0);           // цена заказа: расход ÷ заказы, шт
-    r.be = (r.rev>0 && !(r.revNC>0))? 100-FXr-r.cogs/r.rev*100 : null;  // безубыточный ДРР (потолок); нет себестоимости — нет и его
+    r.be = (r.rev>0 && !(r.revNC>0))? r.preAdProfit/r.rev*100 : null;
     r.spd = r.days? r.qty/r.days : 0;
     r.coverDays = r.spd>0? r.stock/r.spd : (r.stock>0? Infinity : 0); });
   return rows;
 }
 function ozAdLevels(rows){
-  const FXr=ozFixedRate();
   const mk=list=>{ const sp=list.reduce((a,r)=>a+r.spend,0);
     const spF=list.reduce((a,r)=>a+r.spendFact,0), spO=list.reduce((a,r)=>a+(r.spendFee||0),0);
     const ord=list.reduce((a,r)=>a+r.ordRub,0), rev=list.reduce((a,r)=>a+r.rev,0);
@@ -8681,7 +8688,7 @@ function ozAdLevels(rows){
     const revC=rev-list.reduce((a,r)=>a+(r.revNC||0),0);       // безубыточный уровня — по выручке товаров С себестоимостью
     return {sp, spF, spO, spR:Math.max(0,sp-spF-spO), ord, rev, oq, cogs:cg, boEff: ord>0? rev/ord : 0,
       drr: rev>0? sp/rev*100 : (sp>0? Infinity : 0),
-      be: revC>0? 100-FXr-cg/revC*100 : null,
+      be: revC>0? list.reduce((s,r)=>s+r.preAdProfit,0)/revC*100 : null,
       cpo: oq>0? sp/oq : (sp>0? Infinity : 0),
       n:list.length, ads:list.filter(r=>r.spendFact>0).length}; };
   const byG={}; rows.forEach(r=>(byG[r.group]||(byG[r.group]=[])).push(r));
@@ -8832,7 +8839,7 @@ function renderAdsOzon(){
     +`Склейки — те же, что на Wildberries, связка по коду 1С. `
     +`<b>Период</b> — дни, за которые есть выгрузка XWAY или отчёт «Оплата за заказ»; по умолчанию — все дни выгрузок. `
     +`Если выгрузка XWAY за несколько дней попала в период не целиком, её расход разнесён по дням пропорционально выручке дня — так же, как на «Главной». `
-    +`CPO = расход ÷ заказы, шт. Безубыточный ДРР = 100% − ${adPc(ozFixedRate())} тариф Ozon − доля себестоимости в выручке.`;
+    +`CPO = расход ÷ заказанные штуки. Безубыточный ДРР = прибыль до рекламы ÷ стоимость выкупа по предельной цене.`;
   const bl=(txt,d)=>cmp? adBLine(txt,d) : "";
   const noB=cmp && !rowsB;
   el.innerHTML=`<thead><tr>`
@@ -9303,7 +9310,6 @@ function opytIso(s,ref){                      // «13.10», «13.10.2026», «20
 const _hypCache=new Map();
 // свод по коду и его склейке за окно — теми же функциями, что считает вкладка
 function hypAgg(mp,from,to,code){
-  const FXr= mp==="ozon"? ozFixedRate() : 0;
   const mk=l=>{ const sp=l.reduce((a,r)=>a+(r.spend||0),0), oq=l.reduce((a,r)=>a+(mp==="ozon"? (r.oq||0) : (r.totOrd||0)),0),
       rev=l.reduce((a,r)=>a+(mp==="ozon"? (r.rev||0) : (r.revD||0)),0);
     // Ozon: безубыточный ДРР (потолок коридора) — для цвета изменения ДРР, как в пирамиде
@@ -9312,7 +9318,7 @@ function hypAgg(mp,from,to,code){
     // ДРР без расхода — тоже «нет рекл.», а не «0,0%»: так и пирамида (бейдж «нет рекламы»), иначе выключенная
     // реклама выглядела бы идеальным ДРР на ВБ и «недобором −25 п.п.» на Ozon
     return {sp, oq, rev, drr: sp>0? (rev>0? sp/rev*100 : Infinity) : null, cpo: sp>0? (oq>0? sp/oq : Infinity) : null,
-      be: (mp==="ozon" && revC>0)? 100-FXr-cg/revC*100 : null}; };
+      be: (mp==="ozon" && revC>0)? l.reduce((s,r)=>s+r.preAdProfit,0)/revC*100 : null}; };
   if(mp==="ozon"){
     const W=ozAdClip(from,to,false); if(!W||!W.days) return {days:0};
     const key="oz|"+W.from+"|"+W.to; let rows=_hypCache.get(key); if(!rows){ rows=ozAdRows(W); _hypCache.set(key,rows); }
@@ -10230,12 +10236,12 @@ function renderHomeOzon(){
   const boH=ozBuyoutHist();
   const rbFrom=ozRevBaseFrom(), rbK=rbFrom? ozRevK(rbFrom) : 1;
   fresh.innerHTML=`<span class="dot"></span>Ozon · заказы по ${fmtDateLong(lastDay)}`
-    +` · история с ${fmtDateLong(allDates[0])} · <b>ОЦЕНКА</b>: выручка = заказано × ${(bo*100).toFixed(1).replace(".",",")}% выкупа`
+    +` · история с ${fmtDateLong(allDates[0])} · <b>Оценка прибыли</b> · выкуп ${(bo*100).toFixed(1).replace(".",",")}%`
     +(boH? ` (замер ${fmtDateLong(boH[boH.length-1].from)} – ${fmtDateLong(boH[boH.length-1].to)}, от закрытых заказов)` : "")+`,`
     // ставка рекламы — ПРИМЕНЁННАЯ (из отчёта юнит-экономики), а не запасная T.ads из тарифа;
     // если последний день покрыт отчётом «Оплата за заказ», ставки там нет вовсе — только факт
     +(ozOrderFeeOn(lastDay) || lastDay>=OZ_FEE_REPORT_ONLY_FROM
-      ? ` прибыль рассчитана по тарифу ИУ ${ozFixedRate().toFixed(1).replace(".",",")}% с учётом загруженных рекламных расходов XWAY и Ozon`
+      ? " "+ozProfitMethod([lastDay])+" Учтены загруженные рекламные расходы XWAY и Ozon."
         +(ozAdSpendPartIdx(lastDay)<0? ` · за ${fmtDateLong(lastDay)} расходы XWAY ещё не загружены` : "")
       : ` площадка забирает ${(ozFixedRate()+ozAdRateFor(lastDay)).toFixed(1).replace(".",",")}% по вашим ИУ`
         +` (${ozFixedRate().toFixed(1).replace(".",",")}% тариф + реклама ${ozAdRateFor(lastDay).toFixed(2).replace(".",",")}% по отчёту юнит-экономики)`)
@@ -10277,7 +10283,8 @@ function renderHomeOzon(){
   /* Реклама в тариф НЕ входит с 17.09.2026: фиксированная часть (32,7%) — проценты от выручки,
      реклама — рублями по факту (XWAY + отчёт «Оплата за заказ») или ставкой по дате. Прежние
      подписи «Забирает Ozon (42,7%)» и «Фиксированная плата 10%» врали. */
-  const FX=ozFixedRate(), fxTxt=FX.toFixed(1).replace(".",",")+"%";
+  const december=dates.some(d=>d>=OzFin.SALE_MODEL_FROM);
+  const saleFees=now.rows.reduce((s,r)=>s+(r.saleFee??r.revenue*T.commission/100),0);
   const adParts=now.rows.reduce((a,r)=>{ a.x+=(r.adX||0); a.f+=(r.fee||0); a.b+=(r.adBase||0); return a; },{x:0,f:0,b:0});
   const feeParts=[["Комиссия категории",T.commission],
     ["Подписка Premium и прочее",T.other],["Эквайринг",T.acquiring],
@@ -10288,21 +10295,22 @@ function renderHomeOzon(){
      valColor:now.profit>=0?"var(--good-txt)":"var(--crit-txt)",
      delta:dlt(now.profit,prev&&prev.profit),
      tip:`<div class="t-hd">Прибыль Ozon — как считается</div>`
-       +tr("Выручка (заказано × % выкупа)",rub(now.revenue))
-       +tr("− Забирает Ozon (тариф "+fxTxt+" + реклама)","−"+rub(now.mpFee))
+       +tr("Выручка с учётом выкупа",rub(now.revenue))
+       +tr("− Плата за продажу, услуги и реклама","−"+rub(now.mpFee))
        +tr("− Себестоимость проданного","−"+rub(now.cogs))
        +`<div class="t-row" style="${sep}"><span class="k">= Прибыль</span><span class="v">${rub(now.profit)}</span></div>`
        +`<div class="t-row" style="${sep};opacity:.75"><span class="k">Реклама уже внутри «Забирает Ozon» — отдельно не вычитается</span></div>`},
     {lbl:"Выручка, ₽",val:rub(now.revenue),delta:dlt(now.revenue,prev&&prev.revenue),
      tip:`<div class="t-hd">Выручка Ozon</div>`
-       +tr("Заказано за период",rub(now.ordRub))
-       +tr("× % выкупа",(bo*100).toFixed(1).replace(".",",")+"%")
+       +tr("Заказано по предельной цене",rub(now.ordRub))
+       +tr(ozProfitMethod(dates))
        +tr("= Выручка",rub(now.revenue))
        +tr("Продано (оценка)",fmt(now.qty)+" шт")
        +tr("Средний чек",now.qty?rub(now.revenue/now.qty):"—")},
     {lbl:"Забирает Ozon, ₽",val:rub(now.mpFee),
-     tip:`<div class="t-hd">Забирает Ozon — тариф ИУ ${fxTxt} + реклама</div>`
-       +feeParts.map(([k,v])=>tr(k,String(v).replace(".",",")+"% · "+rub(now.revenue*v/100))).join("")
+     tip:`<div class="t-hd">Удержания Ozon · оценка</div>`
+       +(december? tr("Плата за продажу",rub(saleFees))+tr("Прочие услуги, оценка",rub(now.mpFee-now.ad-saleFees))
+         : feeParts.map(([k,v])=>tr(k,String(v).replace(".",",")+"% · "+rub(now.revenue*v/100))).join(""))
        +tr("Реклама (по факту и ставке)",rub(now.ad))
        +`<div class="t-row" style="${sep}"><span class="k">Итого</span><span class="v">${rub(now.mpFee)}</span></div>`},
     {lbl:"Реклама, ₽",val:rub(now.ad),
@@ -10322,7 +10330,12 @@ function renderHomeOzon(){
        +tr("× % выкупа",(bo*100).toFixed(1).replace(".",",")+"%")+tr("= Продано",fmt(now.qty)+" шт")},
   ].map(kpiCard).join("");
   wireKpiTips("homeKpis");
-  document.getElementById("homeCostWarning").hidden=true;
+  const missingAds=dates.filter(d=>d>=OzFin.SALE_MODEL_FROM && (!ozOrderFeeOn(d)||ozAdSpendPartIdx(d)<0));
+  const noCost=now.rows.some(r=>r.qty>0 && !r.hasCost);
+  const warning=document.getElementById("homeCostWarning");
+  warning.hidden=!noCost && !missingAds.length;
+  if(!warning.hidden)warning.textContent=[noCost?"Для части продаж отсутствует себестоимость.":"",
+    missingAds.length?"Неполные рекламные расходы. XWAY: "+(missingAds.filter(d=>ozAdSpendPartIdx(d)<0).map(fmtDate).join(", ")||"полностью")+" · Оплата за заказ: "+(missingAds.filter(d=>!ozOrderFeeOn(d)).map(fmtDate).join(", ")||"полностью"):""].filter(Boolean).join(" ");
   homeCards(true);
   renderOutSplitOz("homeOutSplit",now);
 
@@ -10360,7 +10373,7 @@ function renderHomeOzon(){
   if(hf) list=focusApply(list);                        // только позиции из рекомендации
   const maxAbsP=list.reduce((m,r)=>Math.max(m,Math.abs(r.profit)),0);
   document.getElementById("homeCount").textContent=list.length+" товаров"+(hf? " · по рекомендации" : "");
-  document.getElementById("homeTblNote").textContent=`Ozon · период: ${hf? fmtDate(dates[0])+" – "+fmtDate(dates[dates.length-1])+", " : ""}${dates.length} дн. · оценка: тариф ИУ ${fxTxt} + реклама по факту (XWAY, отчёт «Оплата за заказ») или ставке`;
+  document.getElementById("homeTblNote").textContent=`Ozon · ${dates.length} дн. · Оценка прибыли. `+ozProfitMethod(dates);
   if(!list.length){ document.getElementById("homeTable").innerHTML=`<tbody><tr><td class="empty-hint">Нет данных за этот период</td></tr></tbody>`; return; }
   let html=`<thead><tr>${thSort("Товар","name",homeSortState,"metric")}${thSort("Категория","category",homeSortState)}
     ${thSort("Продано","qty",homeSortState)}${thSort("Выручка, ₽","revenue",homeSortState)}${thSort("Себест., ₽","cogs",homeSortState)}${thSort("Забирает Ozon, ₽","wbHold",homeSortState)}${thSort("Реклама","ad",homeSortState)}${thSort("Прибыль, ₽","profit",homeSortState)}${thSort("Маржа","margin",homeSortState)}</tr></thead><tbody>`;
@@ -10382,7 +10395,7 @@ function renderOutSplitOz(id,agg){
   const cell=(k,v)=>`<span class="os-i"><span class="os-k">${k}</span>`
     +`<span class="os-v ${v<0?"neg":(v>0?"pos":"")}">${rub(v)}</span></span>`;
   el.hidden=false;
-  el.innerHTML=`<span class="os-t">Прибыль Ozon за период:</span>`
+  el.innerHTML=`<span class="os-t">Прибыль Ozon за период (оценка)</span>`
     +cell("живой ассортимент",agg.profit)+cell("товар на выводе",o.profit)+cell("всего",agg.profit+o.profit)
     +`<span class="os-i"><span class="os-k">выручка на выводе</span><span class="os-v">${rub(o.revenue)}</span></span>`;
 }
@@ -10482,7 +10495,7 @@ function renderHomeAll(){
   const all=[...new Set([...wbDates,...ozDates])].sort();
   fresh.innerHTML=`<span class="dot"></span>Обе площадки · ${fmtDateLong(all[0])} – ${fmtDateLong(all[all.length-1])}`
     +` · <b>месяц у каждой площадки свой</b>: у Ozon календарный, у ВБ — как в отчётах организации`
-    +` (до июля целыми неделями, август 03–31.08, с сентября календарный). ВБ после 2 авг — оценка, Ozon — оценка по тарифу ИУ.`;
+    +` (до июля целыми неделями, август 03–31.08, с сентября календарный). ВБ после 2 авг — оценка, Ozon — оценка по условиям на дату заказа.`;
 
   const catSel=document.getElementById("homeCat");
   if(catSel && !catSel.options.length) fillCategorySelect(catSel);
@@ -10538,7 +10551,7 @@ function renderHomeAll(){
        +`<div class="t-row" style="${sep}"><span class="k">= Всего</span><span class="v">${rub(hold)}</span></div>`},
     {lbl:"Реклама, ₽",val:rub(ads),
      tip:`<div class="t-hd">Реклама</div>`+tr("Wildberries (факт из выгрузок)",rub(wa.total))
-       +tr("Ozon (внутри тарифа ИУ)",rub(o.ad))
+       +tr("Ozon (входит в удержания)",rub(o.ad))
        +`<div class="t-row" style="${sep};opacity:.75"><span class="k">Реклама Ozon уже входит в «Забирают площадки»</span></div>`},
     {lbl:"Маржинальность",val:revenue?pct(profit/revenue):"—",
      valColor:profit>=0?"var(--good-txt)":"var(--crit-txt)",
@@ -10898,7 +10911,6 @@ function anCalcWb(dates,cat,q){
 function anOzCat(){ const m={}; ((RD&&RD.ozon&&RD.ozon.catalog)||[]).forEach(c=>m[""+c.sku]=c.category||""); return m; }
 function anCalcOz(dates,cat,q){
   const agg=ozFinAggregate(dates,cat,q);          // живой ассортимент; выводимый — в agg.out
-  const FX=ozFixedRate()/100;
   const H=ozBuyoutHist(), lastH=H? H[H.length-1] : null;
   /* ОТМЕНЫ — ИЗ ВОРОНКИ OZON (ozon.funnel, данные с 01.07): «Отменено товаров» ÷ «Заказано».
      Возвратов после доставки в данных Ozon нет, поэтому честный аналог ВБ-шных возвратов —
@@ -10916,8 +10928,8 @@ function anCalcOz(dates,cat,q){
   const prod=ozFinBySku(agg.rows).map(r=>{
     const f=fun[r.sku]||null;
     return {...r, net:r.qty, preAdProfit:r.profit+r.ad,
-      drr: r.revenue>0? r.ad/r.revenue : (r.ad>0? Infinity : 0),
-      beDrr: (r.revenue>0 && r.hasCost)? 1-FX-r.cogs/r.revenue : null,
+      drr: r.tariffRevenue>0? r.ad/r.tariffRevenue : (r.ad>0? Infinity : 0),
+      beDrr: (r.tariffRevenue>0 && r.hasCost)? (r.profit+r.ad)/r.tariffRevenue : null,
       fOrd:f? f.ord:0, fDlv:f? f.dlv:0, fCnc:f? f.cnc:0,
       cancelRate: f&&f.ord>0? f.cnc/f.ord : null,
       openRate: f&&f.ord>0? Math.max(0,f.ord-f.dlv-f.cnc)/f.ord : null,
@@ -10934,7 +10946,7 @@ function anCalcOz(dates,cat,q){
     abcCounts:["A","B","C","loss"].map(k=>ranked.filter(r=>r.abc===k).length),
     aProfit:ranked.filter(r=>r.abc==="A").reduce((a,r)=>a+r.profit,0),
     F, cancelRate: F.ord>0? F.cnc/F.ord : null, openRate: F.ord>0? Math.max(0,F.ord-F.dlv-F.cnc)/F.ord : null,
-    lastH, bo: dates.length? ozBuyoutFor(dates[dates.length-1]) : null, FX,
+    lastH, bo: dates.length? ozBuyoutFor(dates[dates.length-1]) : null,
     tblProfit:sum(prod,"profit"), profit:agg.profit, revenue:agg.revenue, ad:agg.ad, hasAds:true};
 }
 
@@ -11039,10 +11051,10 @@ function anTitles(mp){
   set("anAdTitle","Реклама не окупается — "+(oz?"Ozon":"Wildberries"));
   set("anRetTitle",oz? "Отмены заказов — Ozon" : "Разбор возвратов — Wildberries");
   set("anBeNote",oz
-    ? "Ozon · минимальная цена, покрывающая себестоимость и тариф ИУ "+ozFixedRate().toFixed(1).replace(".",",")+"% (комиссия, эквайринг, Premium). Реклама и плата за заказ — расходы периода, в цену не входят"
+    ? "Ozon · оценка минимальной предельной цены по себестоимости и доле выплаты продавцу за выбранный период. Реклама и плата за заказ — расходы периода, в цену не входят"
     : "Wildberries · минимальная цена, покрывающая себестоимость, логистику и комиссию WB (реклама, хранение, штрафы и возмещение издержек — расходы периода, не в цене)");
   set("anAdCap",(oz
-    ? "Реклама товара больше, чем он зарабатывает до рекламы: ДРР выше безубыточного (1 − "+ozFixedRate().toFixed(1).replace(".",",")+"% тарифа − доля себестоимости). Рабочий коридор на Ozon — от 10% (минимум для соинвеста) до безубыточного ДРР."
+    ? "Реклама товара больше, чем он зарабатывает до рекламы: ДРР выше безубыточного (прибыль до рекламы ÷ стоимость выкупа по предельной цене). Рабочий коридор на Ozon — от 10% (минимум для соинвеста) до безубыточного ДРР."
     : "Реклама товара больше, чем он зарабатывает до рекламы: ДРР выше безубыточного (прибыль до рекламы ÷ выручка)."));
 }
 // подпись под таблицей ABC: сумма колонки «Прибыль» сходится с KPI «Главной» за тот же период
@@ -11144,12 +11156,12 @@ let anBeSortState={key:"margin",dir:1};   // по умолчанию — у ко
 function renderBreakeven(D){
   let rows;
   if(D.mp==="ozon"){
-    const k=1-D.FX;
     rows=D.prod.filter(r=>r.hasCost && r.qty>0 && r.revenue>0).map(r=>{
-      const price=r.revenue/r.qty, cost=ozCostAt(r.sku,"9999-12-31")||0;
+      const k=(r.revenue-r.mpFee+r.ad)/r.tariffRevenue;
+      const price=r.tariffRevenue/r.qty, cost=ozCostAt(r.sku,"9999-12-31")||0;
       const be=k>0.01? cost/k : null;
       return {sku:r.sku,name:r.name,category:r.category,price,cost,be,margin:be!=null? price-be : null,
-        src:"тариф ИУ "+(D.FX*100).toFixed(1).replace(".",",")+"%"};
+        src:"оценка по доле выплаты за период"};
     }).filter(r=>r.be!=null);
   } else {
     const H=wbFactUnitRates();
@@ -11192,7 +11204,7 @@ function renderAnalyticsOzon(){
   const bo=ozBuyoutFor(allDates[allDates.length-1]);
   // текст — ОДНИМ span: .freshness — flex с переносом, и голый текст после <b> уезжал отдельной строкой, начинаясь с «:»
   fresh.innerHTML=`<span class="dot"></span><span style="flex:1 1 0;min-width:0">Ozon · заказы по ${fmtDateLong(allDates[allDates.length-1])} · история с ${fmtDateLong(allDates[0])}`
-    +` · <b>ОЦЕНКА</b>: выручка = заказано × ${pct(bo)} выкупа, площадка забирает ${ozFixedRate().toFixed(1).replace(".",",")}% тарифа ИУ + реклама`
+    +` · <b>Оценка прибыли</b> · выкуп ${pct(bo)}. `+ozProfitMethod([allDates.at(-1)])
     +` · те же цифры, что на «Главной» Ozon</span>`;
   const catSel=document.getElementById("anCat"); if(!catSel.options.length) fillCategorySelect(catSel);
   const cat=selCats("anCat"), q=document.getElementById("anSearch").value.trim().toLowerCase();
@@ -11204,13 +11216,12 @@ function renderAnalyticsOzon(){
   const tr=(k,v)=>`<div class="t-row"><span class="k">${k}</span>${v!=null?`<span class="v">${v}</span>`:""}</div>`;
   const sep=`border-top:1px solid var(--grid);margin-top:5px;padding-top:6px`;
   const neutral=t=>`<div class="delta" style="background:var(--surface-2);color:var(--text-2)">${t}</div>`;
-  const fxTxt=ozFixedRate().toFixed(1).replace(".",",")+"%";
   const aTip=`<div class="t-hd">ABC-анализ по прибыли — Ozon</div>`+tr("A · ядро",abcCounts[0]+" тов.")+tr("B · середина",abcCounts[1]+" тов.")+tr("C · хвост",abcCounts[2]+" тов.")+tr("Убыточные",lossers.length+" тов.")+(D.lossNoise? tr("Без продаж, минус — копеечный перелив рекламы",D.lossNoise+" тов.") : "")+`<div class="t-row" style="${sep}"><span class="k">A даёт</span><span class="v">${pct(aProfit/totalPos)} прибыли</span></div>`;
   const lossTip=`<div class="t-hd">Убыточные — ${lossers.length} тов.</div>`+tr("Суммарный минус",rub(D.lossSum))
-    +`<div class="t-row" style="opacity:.75"><span class="k">Прибыль = выручка − тариф ИУ ${fxTxt} − реклама − себестоимость</span></div>`;
+    +`<div class="t-row" style="opacity:.75"><span class="k">Прибыль = выручка − плата за продажу − прочие услуги − реклама − себестоимость</span></div>`;
   const adTip=`<div class="t-hd">Реклама не окупается — Ozon</div>`
     +tr("ДРР товара ≥ его безубыточного ДРР",adWaste.length+" тов.")+tr("Ушло сверх прибыли до рекламы",rub(D.wasteExtra))
-    +`<div class="t-row" style="${sep};opacity:.75"><span class="k">Безубыточный ДРР = 1 − ${fxTxt} тарифа − доля себестоимости. Ниже 10% — недобор для соинвеста, выше безубыточного — продажа в минус. Расход меньше ${fmt(AD_MIN_SPEND)} ₽ за период не судим</span></div>`;
+    +`<div class="t-row" style="${sep};opacity:.75"><span class="k">Безубыточный ДРР = прибыль до рекламы ÷ стоимость выкупа по предельной цене. Расход меньше ${fmt(AD_MIN_SPEND)} ₽ за период не оцениваем.</span></div>`;
   const cTip=D.cancelRate!=null
     ? `<div class="t-hd">Отмены — воронка Ozon</div>`+tr("Отменено ÷ заказано",fmt(D.F.cnc)+" из "+fmt(D.F.ord)+" шт")
       +tr("Ещё в пути (не доставлено и не отменено)",pct(D.openRate))+tr("Дни воронки",perTxt(D.funDays))
@@ -11231,8 +11242,7 @@ function renderAnalyticsOzon(){
   const note=document.getElementById("anNote");
   note.hidden=false;
   note.innerHTML=`<span class="ht-t">Ozon · ${perTxt(P.dates)}</span>`
-    +`Прибыль, ABC и реклама — те же строки, что на «Главной» Ozon: выручка = заказано × % выкупа (по «Предельной цене»), `
-    +`площадка забирает ${fxTxt} тарифа ИУ, реклама — по факту (выгрузки XWAY и отчёт «Оплата за заказ»); до ${fmtDateLong(OZ_FEE_REPORT_ONLY_FROM)} без отчёта — по ставке юнит-экономики, с ${fmtDateLong(OZ_FEE_REPORT_ONLY_FROM)} день без отчёта идёт без платы за заказ. `
+    +ozProfitMethod(P.dates)+" В рекламу входят загруженные расходы XWAY и оплата за заказ Ozon. "
     +`Это оценка: отчёта о реализации у Ozon в снимке нет. Месяц — календарный.`;
 
   anTitles("ozon");
@@ -11280,7 +11290,7 @@ function renderAnalyticsAll(){
   const W=(wbOk && P.wDates.length)? anCalcWb(P.wDates,null,"") : null;
   const O=(ozOk && P.oDates.length)? anCalcOz(P.oDates,null,"") : null;
   fresh.innerHTML=`<span class="dot"></span><span style="flex:1 1 0;min-width:0">Обе площадки рядом · <b>месяц у каждой свой</b>: у Wildberries как в отчётах организации (до июля 2026 целыми неделями, август 03–31.08, с сентября календарный), у Ozon календарный`
-    +(financeEstFrom? ` · ВБ: факт по отчётам ${finFactTxt()}, остальные дни — оценка` : "")+` · Ozon — оценка по тарифу ИУ</span>`;
+    +(financeEstFrom? ` · ВБ: факт по отчётам ${finFactTxt()}, остальные дни — оценка` : "")+` · Ozon — оценка по условиям на дату заказа</span>`;
   document.getElementById("anKpis").innerHTML="";
   const note=document.getElementById("anNote"); note.hidden=true; note.innerHTML="";
   const v=(x,cls)=>`<span class="v"${cls?` style="color:${cls}"`:""}>${x}</span>`;
@@ -11291,7 +11301,7 @@ function renderAnalyticsAll(){
   const wsp=W? W.sp : null;
   const line=(k,fw,fo)=>`<tr><td>${k}</td><td>${cell(W,fw)}</td><td>${cell(O,fo)}</td></tr>`;
   const html=`<h3>Аналитика — Wildberries и Ozon рядом</h3>`
-    +`<div class="cap">Цифры площадок <b>не складываем</b>: у ВБ прибыль — по отчётам WB (с 03.08 — оценка), у Ozon — оценка по тарифу ИУ; `
+    +`<div class="cap">Цифры площадок <b>не складываем</b>: у ВБ прибыль — по отчётам WB (с 03.08 — оценка), у Ozon — оценка по условиям на дату заказа; `
     +`возвраты ВБ и отмены Ozon — разные величины. Считается по всему живому ассортименту, без фильтров. `
     +`Таблицы по товарам (ABC, убыточные, реклама, безубыточность) — на конкретной площадке.</div>`
     +`<div class="table-scroll" style="max-height:none"><table class="an-cmp"><thead><tr><th>Показатель</th><th>Wildberries</th><th>Ozon</th></tr></thead><tbody>`
@@ -12939,7 +12949,7 @@ function renderRecPlan(view){
       +" (прибыль за 1–"+PLAN_MID_DAY+" ÷ "+PLAN_MID_DAY+" × "+p.all.length+" дн × "+String(PLAN_UPLIFT).replace(".",",")+")"
       +(autoL.length<[p.wb,p.oz].filter(Boolean).length? " — у "+autoL.map(x=>x===p.wb?"Wildberries":"Ozon").join(" и ")+"; у другой площадки план задан вручную" : "")+"." : "")
     +" <span class=\"mut\">"+(p.wb? "Прибыль ВБ с 03.08 — оценка по заказам, не отчёт. " : "")
-    +(p.oz? "Прибыль Ozon считается по «Предельной цене»." : "")+"</span>";
+    +(p.oz? "Прибыль Ozon — оценка по условиям на дату заказа." : "")+"</span>";
   const bar=(pctFact,pctFc)=>{
     const a=Math.max(0,Math.min(100,pctFact*100)), b=Math.max(0,Math.min(100,pctFc*100));
     return `<div class="pl-bar"><i class="pl-fc" style="width:${b.toFixed(1)}%"></i>`
@@ -13201,7 +13211,6 @@ function recRulesOz(addAny, rs){
   const add=o=>{ if(o){ o.mp="ozon"; addAny(o); } };
   const money=v=>fmt(Math.round(v));
   const dTxt=v=>v===Infinity? "∞" : Math.round(v);
-  const FX=ozFixedRate();
   // артикул Ozon (= код 1С) впереди названия: одинаковых названий у разных карточек много,
   // а на узком экране конец строки обрезается
   const artNm=(a,n)=>(a? a+" · " : "")+(n||"");
@@ -13235,24 +13244,17 @@ function recRulesOz(addAny, rs){
   if(oa.length && W){
     const per=fmtDateLong(W.from)+(W.from!==W.to? " – "+fmtDateLong(W.to) : "");
     const L=ozAdLevels(oa);
-    // себестоимость — из тех же строк ozFinRows и за те же дни, что расход и выручка в ozAdRows
-    const cg={}; ozFinRows().forEach(r=>{ if(r.date<W.from||r.date>W.to) return; cg[r.sku]=(cg[r.sku]||0)+(r.cogs||0); });
-    /* БЕЗУБЫТОЧНЫЙ ДРР = 100% − фиксированный тариф Ozon − доля себестоимости в выручке
-       (памятка 29.09.2026; остаток ПОСЛЕ тарифа, а не сама ставка). ДРР выше него ⇔ прибыль
-       товара за эти дни ниже нуля, поэтому «перерасход сверх безубыточного» = минус прибыли. */
-    const be=(rev,cogs)=> rev>0? 100-FX-cogs/rev*100 : null;
-    const tagA={}; oa.forEach(r=>{ const t=tagA[r.tag]||(tagA[r.tag]={sp:0,rev:0,cogs:0});
-      t.sp+=r.spend; t.rev+=r.rev; t.cogs+=cg[r.sup]||0; });
+    const tagA=new Map(L.tags.map(t=>[t.key,t]));
     const loss=recAlive(oa.filter(r=>r.isFact && r.spend>=AD_MIN_SPEND)).map(r=>{
-        const b=be(r.rev,cg[r.sup]||0), t=tagA[r.tag]||{sp:0,rev:0,cogs:0};
-        return {...r, be:b, over: r.spend-(b!=null? r.rev*b/100 : 0),
-          tagDrr: t.rev>0? t.sp/t.rev*100 : Infinity, tagBe: be(t.rev,t.cogs)}; })
+        const t=tagA.get(r.tag);
+        return {...r, over:r.spend-(r.be!=null? r.preAdProfit : 0),
+          tagDrr:t.drr, tagBe:t.be}; })
       .filter(r=>r.be==null || r.drr>r.be).sort((a,b)=>b.over-a.over);
     const lossSum=loss.reduce((a,r)=>a+r.over,0);
     const tagLoss=new Set(loss.filter(r=>r.tagBe!=null && r.tagDrr>r.tagBe).map(r=>r.tag));
     if(loss.length) add({sev:"warn", key:"ozAdLoss", money:lossSum,
       title:"Ozon: реклама в убыток — "+loss.length+" "+plural(loss.length,"товар","товара","товаров")+" с кампанией XWAY",
-      why:`Безубыточный ДРР товара = 100% − ${recPc(FX)} тариф Ozon − доля себестоимости в выручке. Выше него каждый рубль рекламы уводит товар в минус. Перерасход сверх безубыточного — <b class="num">${money(lossSum)} ₽</b> за ${per} (дни выгрузок XWAY — те же цифры, что на «Рекламе» Ozon). `
+      why:`Безубыточный ДРР товара = прибыль до рекламы ÷ стоимость выкупа по предельной цене. Выше него каждый рубль рекламы уводит товар в минус. Перерасход сверх безубыточного — <b class="num">${money(lossSum)} ₽</b> за ${per} (дни выгрузок XWAY — те же цифры, что на «Рекламе» Ozon). `
         +(tagLoss.size? `У <b class="num">${tagLoss.size}</b> ${plural(tagLoss.size,"склейки","склеек","склеек")} из них в минусе и вся склейка. ` : `Склейки этих товаров целиком в плюсе. `)
         +`<span class="mut">Судим по экономике самого товара: «реклама тянет соседей по склейке» на Ozon не подтвердилась (замер 17–28.09).</span>`,
       items: loss.slice(0,6).map(r=>({n:recPc(r.drr), x:artNm(r.sup,r.name),
@@ -13283,7 +13285,7 @@ function recRulesOz(addAny, rs){
     const lossW=prod.reduce((a,r)=>a+r.profit,0);
     if(prod.length) add({sev:"warn", key:"ozLoss",
       title:"Ozon: "+prod.length+" "+plural(prod.length,"товар","товара","товаров")+" в убытке за "+fmtDate(D1),
-      why:`День: ${fmtDateLong(D1)} — последний загруженный. Прибыль — как на «Главной» Ozon: выручка в выкупе − тариф ${recPc(FX)} − реклама − себестоимость. Вместе эти товары дали <b class="num">${recRub(lossW)} ₽</b>; прибыль всего живого ассортимента Ozon за день — <b class="num">${recRub(now.profit)} ₽</b>. Минус меньше ${REC_OZ_LOSS_MIN} ₽ не показываю — это округления.`,
+      why:`День: ${fmtDateLong(D1)} — последний загруженный. Прибыль — как на «Главной» Ozon: выручка в выкупе − плата за продажу − услуги − реклама − себестоимость. Вместе эти товары дали <b class="num">${recRub(lossW)} ₽</b>; прибыль всего живого ассортимента Ozon за день — <b class="num">${recRub(now.profit)} ₽</b>. Минус меньше ${REC_OZ_LOSS_MIN} ₽ не показываю — это округления.`,
       items: prod.slice(0,6).map(r=>({n:recRub(r.profit)+" ₽", x:artNm(r.sku,r.name),
         w:"выручка "+money(r.revenue)+" ₽ · реклама "+money(r.ad)+" ₽"+(r.hasCost? "" : " · нет себестоимости")})),
       keys: prod.map(r=>r.sku), n: prod.length, tab:"home", dates:[D1], prevDates:[recAddDay(D1,-1)], rank: 4});
@@ -13294,7 +13296,7 @@ function recRulesOz(addAny, rs){
     const neg=low.filter(r=>r.profit<0).length;
     if(low.length) add({sev:"warn", key:"marginO",
       title:"Ozon: маржа ниже "+REC_MARGIN_MIN+"% — "+low.length+" "+plural(low.length,"товар","товара","товаров")+" за "+fmtDate(D1),
-      why:`Правило с 29.10: маржа товара не ниже ${REC_MARGIN_MIN}% на каждой площадке. День: ${fmtDateLong(D1)}. Маржа = прибыль ÷ выручка в выкупе (по «Предельной цене»), прибыль — как на «Главной» Ozon: выручка − тариф ${recPc(FX)} − реклама − себестоимость. Чтобы вытянуть эти товары до ${REC_MARGIN_MIN}%, за день не хватает <b class="num">${money(need)} ₽</b> прибыли; маржа всего живого ассортимента Ozon — <b class="num">${recPc(now.margin*100)}</b>. Рычаги — цена, реклама (доля у товара), себестоимость.`
+      why:`Правило с 29.10: маржа товара не ниже ${REC_MARGIN_MIN}% на каждой площадке. День: ${fmtDateLong(D1)}. Маржа = расчётная прибыль ÷ выручка в выкупе. Прибыль учитывает плату за продажу, услуги, рекламу и себестоимость. Чтобы вытянуть эти товары до ${REC_MARGIN_MIN}%, за день не хватает <b class="num">${money(need)} ₽</b> прибыли; маржа всего живого ассортимента Ozon — <b class="num">${recPc(now.margin*100)}</b>. Рычаги — цена, реклама (доля у товара), себестоимость.`
         +(neg? ` В минусе из них <b class="num">${neg}</b> — они же в задаче «в убытке».` : "")
         +` Выручка меньше ${fmt(REC_MARGIN_REV_MIN)} ₽ за день не показываю — одна продажа даёт случайную маржу.`,
       items: low.slice(0,6).map(r=>({n:(r.margin<0? "−" : "")+recPc(Math.abs(r.margin*100)), x:artNm(r.sku,r.name),

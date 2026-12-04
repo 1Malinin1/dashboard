@@ -74,7 +74,9 @@ const byArt={}; ozCat.forEach(c=>{ byArt[c.sku]=new Array(dates.length).fill(0);
 Object.entries(ord.byDateArt).forEach(([k,q])=>{ const d=k.slice(0,10),a=k.slice(11); byArt[a][dIdx[d]]=q; });
 // ₽ по дням: money = {дата:{арт:[заказано₽,выкуплено₽]}} (выкуплено = статус «Доставлен»)
 const ozMoney={};
-Object.entries(ord.byDateArtRub||{}).forEach(([k,v])=>{ const d=k.slice(0,10),a=k.slice(11); (ozMoney[d]||(ozMoney[d]={}))[a]=[Math.round(v),0]; });
+const {SALE_MODEL_FROM}=require('../calc/ozon-fin.js');
+const orderAmount=(day,v)=>day>=SALE_MODEL_FROM?Math.round(v*100)/100:Math.round(v);
+Object.entries(ord.byDateArtRub||{}).forEach(([k,v])=>{ const d=k.slice(0,10),a=k.slice(11); (ozMoney[d]||(ozMoney[d]={}))[a]=[orderAmount(d,v),0]; });
 /* ТРЕТЬЕ ЧИСЛО В КАРТЕ — «ОПЛАЧЕНО ПОКУПАТЕЛЕМ». С 31.08.2026 Ozon перестроил ценовую логику:
    «Предельная цена» (ex «Ваша цена») — это ПОТОЛОК, а не цена продажи. Замер 08.09: оплачено
    покупателем = 72,6% от потолка, и это совпало с «Заказано на сумму» из воронки (73%) —
@@ -83,7 +85,7 @@ Object.entries(ord.byDateArtRub||{}).forEach(([k,v])=>{ const d=k.slice(0,10),a=
    Поэтому копим ОБА числа: money[d][a] = [предельная, выкуплено, оплачено покупателем].
    Прибыль пока считается по первому — переключение будет правкой одной строки в ozFinRows. */
 Object.entries(ord.byDateArtPaid||{}).forEach(([k,v])=>{ const d=k.slice(0,10),a=k.slice(11);
-  const e=(ozMoney[d]||(ozMoney[d]={}))[a]||(ozMoney[d][a]=[0,0]); e[2]=Math.round(v); });
+  const e=(ozMoney[d]||(ozMoney[d]={}))[a]||(ozMoney[d][a]=[0,0]); e[2]=orderAmount(d,v); });
 Object.entries(ord.byDateArtBuyRub||{}).forEach(([k,v])=>{ const d=k.slice(0,10),a=k.slice(11); const m=(ozMoney[d]||(ozMoney[d]={})); if(!m[a])m[a]=[0,0]; m[a][1]=Math.round(v); });
 
 // 4) Остатки (лист «Товары»): 0 Артикул · 9 Доступно к продаже
@@ -216,6 +218,26 @@ if(!keepOrders && prevSeries && (prevSeries.dates||[]).length){
   }
 }
 const series = keepOrders && prevSeries ? prevSeries : {dates:finalDates,byArt:finalByArt,money:finalMoney};
+if(!keepOrders && finalDates.some(d=>d>=SALE_MODEL_FROM)){
+  series.salePrices={...prevSeries?.salePrices};
+  for(const d of dates.filter(d=>d>=SALE_MODEL_FROM)){
+    const incoming=ord.salePrices?.[d]||{}, previous=series.salePrices[d]||{};
+    const pos=finalDates.indexOf(d);
+    for(const a of new Set([...Object.keys(previous),...Object.keys(incoming),...Object.keys(finalMoney[d]||{})])){
+      const prices=incoming[a]||{};
+      for(const [key,line] of Object.entries(previous[a]||{})){
+        if(!prices[key] || line[0]!==prices[key][0] || line[1]!==prices[key][1])
+          throw Error('Ozon: повторная загрузка потеряла или изменила отправление '+d+' / '+key);
+        prices[key]=line; // сохраняем известные выплаты партнёров из сверки
+      }
+      const lines=Object.values(prices), amounts=finalMoney[d]?.[a]||[];
+      if(lines.length!==finalByArt[a]?.[pos] || lines.reduce((s,v)=>s+v[0],0)!==Math.round(amounts[0]*100)
+          || lines.reduce((s,v)=>s+v[1],0)!==Math.round(amounts[2]*100))
+        throw Error('Ozon: детализация не сходится с дневным рядом '+d+' / '+a);
+    }
+    series.salePrices[d]=incoming;
+  }
+}
 /* ЭТОТ БЛОК ПЕРЕПИСЫВАЕТ RD.ozon ЦЕЛИКОМ — значит всё, что живёт рядом и собирается ДРУГИМИ
    скриптами, обязано переноситься здесь явно. Иначе обычная заливка заказов молча стирает
    чужую работу (та же ловушка, что с MODELED_FINANCE в wb-reports.js).
