@@ -3671,6 +3671,7 @@ function turnHowTo(view,oz,mp){
       "Статус: «Срочно» — на площадке меньше "+RESUP_URGENT_DAYS+" дней; «Подсорт» — меньше "+RESUPPLY_DAYS+"; «Нет на складе» — отгружать нечего.",
       "Колонка «Склад» — сумма Клина, Нск-1 и Москвы (СХ и РЦ Солнечногорск); «Евросиб (розница)» показан справочно и в «Склад» не входит; «→Ozon» — уже назначено на Ozon, в отгрузку не идёт.",
       "Колонка «Приедет» — то, что в дороге К ВАМ: из Китая ~1 мес, заказанное производству ~3 мес до склада. Отгружать это сейчас нельзя.");
+    resupplyReserveWarnings().forEach(s=>notes.push("Перед отгрузкой сверьте остаток в 1С. "+s));
     return {title:"Как считается подсорт со склада"+(both?"":(O?" — Ozon":" — Wildberries")), steps, notes};
   }
   if(view==="months") return {title:"Как читать историю по месяцам"+mpSuf, steps:[
@@ -3898,6 +3899,20 @@ function resupStatusFor(r){
   if(_appliedMp==="ozon") return r.stO;
   return r.status;
 }
+function resupplyReserveWarnings(){
+  const point=RD?.whHistory?.[RD?.warehouse?.date], warnings=[];
+  for(const [code,row] of Object.entries(point?.reserve||{})){
+    for(const [warehouse,reserve] of Object.entries(row.wh||{})){
+      if(!(reserve<0)) continue;
+      const free=point.bySup?.[code]?.wh?.[warehouse];
+      const balance=Number.isFinite(free)
+        ? "свободно "+fmt(free)+" шт., физический остаток по 1С "+fmt(free+reserve)+" шт."
+        : "свободный и физический остатки требуют уточнения";
+      warnings.push(code+" · "+warehouse+" · резерв "+fmt(reserve)+" шт., "+balance);
+    }
+  }
+  return warnings;
+}
 function renderTurnResupply(){
   const tbl=document.getElementById("turnTable");
   const mp=_appliedMp, showW=mp!=="ozon", showO=mp!=="wb";
@@ -3986,6 +4001,13 @@ function renderTurnResupply(){
     ? (rows.length+" позиций · склад на "+whDate+" · база — до "+RESUPPLY_DAYS+" дней, добор машины от "+TOPUP_MIN_BASE+" палл. товаром до "+Math.round(TOPUP_MAX_DAYS/30)+" мес")
     : (rows.length+" позиций · остатки склада не загружены — показан только дефицит"))
     +" · "+mpTxt;
+  const warnings=resupplyReserveWarnings();
+  if(warnings.length){
+    const warning=document.createElement("strong");
+    warning.style.cssText="display:block;color:var(--crit-txt)";
+    warning.textContent="Перед отгрузкой сверьте остаток в 1С. "+warnings.join(" / ");
+    document.getElementById("turnCount").appendChild(warning);
+  }
   if(!rows.length){ tbl.innerHTML=`<tbody><tr><td class="empty-hint">Нет позиций под текущие фильтры</td></tr></tbody>`; return; }
   let html=`<thead><tr>${thSort("Товар / категория","name",turnSortState,"metric")}`
     +`${thSortF("Мск","whMsk",turnSortState)}${thSortF("Нск-1","whNsk1",turnSortState)}`

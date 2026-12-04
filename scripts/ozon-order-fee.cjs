@@ -184,7 +184,7 @@ for(const f of files){
   const outside=rows.filter(r=>{ const d=dayOf(r[iD]); return d<from||d>to; });
   if(outside.length) throw new Error(path.basename(f)+': '+outside.length+' строк вне периода '+from+'…'+to
     +' (например '+dayOf(outside[0][iD])+') — файл повреждён или период указан неверно, ничего не записано');
-  dayList(from,to).forEach(d=>{ const D=days[d]||(days[d]={byArt:{},stat:{rows:0,qty:0,rub:0,total:0,rates:{}},alien:{rows:0,total:0},any:0,keys:new Set(),dup:0,src:[]});
+  dayList(from,to).forEach(d=>{ const D=days[d]||(days[d]={byArt:{},stat:{rows:0,qty:0,rub:0,total:0,rates:{},spendByRate:{}},alien:{rows:0,total:0},any:0,keys:new Set(),dup:0,src:[]});
     D.src.push(path.basename(f)); });
   rows.forEach(r=>{
     const d=dayOf(r[iD]), D=days[d], art=S(r[iA]).replace(/\s/g,''), sp=num(r[iSp]);
@@ -196,6 +196,7 @@ for(const f of files){
     D.byArt[art]=(D.byArt[art]||0)+sp;
     D.stat.rows++; D.stat.qty+=iQ>=0? num(r[iQ]) : 1; D.stat.rub+=iRub>=0? num(r[iRub]) : 0; D.stat.total+=sp;
     const rt=iRate>=0? String(+num(r[iRate]).toFixed(2)) : '?'; D.stat.rates[rt]=(D.stat.rates[rt]||0)+1;
+    D.stat.spendByRate[rt]=(D.stat.spendByRate[rt]||0)+Math.round(sp*100);
     if(!ozCat.has(art)) noCard[art]=(iName>=0? S(r[iName]) : '');
   });
 }
@@ -211,6 +212,7 @@ Object.keys(days).sort().forEach(d=>{
   OF.byDate[d]=D.byArt;
   OF.periods.push({from:d, to:d, src:D.src.join(' + '), rows:D.stat.rows, qty:D.stat.qty,
     rub:Math.round(D.stat.rub), total:+D.stat.total.toFixed(2), rates:D.stat.rates,
+    spendByRate:Object.fromEntries(Object.entries(D.stat.spendByRate).map(([rate,kopecks])=>[rate,kopecks/100])),
     alienRows:D.alien.rows, alienTotal:Math.round(D.alien.total)});
   console.log(d+'  '+D.src.join(' + ')+(D.dup? '  (повторных строк отброшено: '+D.dup+')' : ''));
   if(old) console.log('   ЗАМЕНИЛ прежние данные дня: было '+F(old.total||0)+' ₽'+(old.rows!=null? ' ('+old.rows+' стр.)' : '')

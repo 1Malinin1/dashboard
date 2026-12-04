@@ -45,7 +45,13 @@ function readReport(f){
      «Добавления из карточки в корзину». Скрипт падал на поиске колонок, то есть воронка Озона
      просто переставала заливаться. Новое имя ДОБАВЛЯЙ, старое не удаляй: продавец присылает
      и старые выгрузки. */
-  const anyOf=(...pats)=>idxOf(sub,v=>pats.some(p=>p.test(v)));
+  const anyOf=(...patterns)=>{
+    for(const pattern of patterns){
+      const col=idxOf(sub,v=>pattern.test(v));
+      if(col>=0) return col;
+    }
+    return -1;
+  };
   const cImp=anyOf(/^Показы всего/,/^Показы в поиске/);
   const cCard=anyOf(/^Посещения карточки/);
   const cCart=anyOf(/^Добавления в корзину всего/,/^Добавления из карточки в корзину/);
@@ -95,7 +101,8 @@ function readReport(f){
     // отчёт Озона не отдаёт «Доставлено на сумму» — ОЦЕНКА: доставлено × средний чек заказа (sum/ord)
     const avg = ord>0 ? sum/ord : 0;
     const buyoutSum = Math.round(deliv*avg);
-    recs.push({id:day+'_'+art,date:day,sku:art,name,category,
+    const sourceSku=cOzSku<0?'':String(r[cOzSku]||'').trim();
+    recs.push({id:day+'_'+art,date:day,sku:art,name,category,sourceSku,
       impressions:imp,cardViews:card,addCart:cart,addFav:0,
       ordersQty:ord,buyoutQty:deliv,cancelQty:cancel,
       ordersSum:Math.round(sum),buyoutSum,cancelSum:0,wbStock:0,ownStock:0,noDeliv});
@@ -135,7 +142,29 @@ let replaced=0, fresh=0;
 let keptDeliv=0;
 Object.values(byDate).forEach(list=>list.forEach(r=>{ const k=r.date+'_'+r.sku;
   const prev=map[k];
+  const sourceSku=r.sourceSku;
+  delete r.sourceSku;
   if(prev) replaced++; else fresh++;
+  // В одной карточке продавца бывают разные SKU Ozon, в том числе уценённые.
+  // Заменяем только вклад конкретного SKU и сохраняем прежние части при повторной загрузке.
+  if(sourceSku){
+    const fields=['impressions','cardViews','addCart','ordersQty','buyoutQty','cancelQty','ordersSum','buyoutSum'];
+    const parts=Object.assign({},prev&&prev.skuParts);
+    if(prev&&prev.sourceSku&&!prev.skuParts) parts[prev.sourceSku]=fields.map(field=>prev[field]);
+    const values=fields.map(field=>r[field]);
+    if(r.noDeliv && parts[sourceSku]){
+      for(const field of ['buyoutQty','buyoutSum','cancelQty']){
+        const index=fields.indexOf(field);
+        values[index]=parts[sourceSku][index];
+      }
+    }
+    parts[sourceSku]=values;
+    if(Object.keys(parts).length===1) r.sourceSku=sourceSku;
+    else {
+      r.skuParts=parts;
+      fields.forEach((field,index)=>{r[field]=Object.values(parts).reduce((sum,part)=>sum+part[index],0);});
+    }
+  }
   // в файле нет «Доставлено» — не затираем уже дозревшую доставку прежней заливки
   if(r.noDeliv && prev && ((prev.buyoutQty||0)||(prev.cancelQty||0))){
     r.buyoutQty=prev.buyoutQty||0; r.buyoutSum=prev.buyoutSum||0; r.cancelQty=prev.cancelQty||0; keptDeliv++; }

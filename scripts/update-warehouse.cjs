@@ -227,7 +227,9 @@ if(layout==='A'){
     ['china','order'].forEach(t=>inbCols[t].forEach(c=>{ const v=num(r[c.i]); if(v>0){ inbSum+=v;
       if(supSet.has(k)) inbBy[t][k]=(inbBy[t][k]||0)+v; } }));
     mpCols.forEach(c=>{ const v=num(r[c.i]); if(v>0) mpBy[c.name]=(mpBy[c.name]||0)+v; });
-    if(supSet.has(k)) reserveCols.forEach(c=>{ const v=num(r[c.i]); if(v>0){ reserveBy[c.name]=(reserveBy[c.name]||0)+v; reserveSum+=v;
+    if(supSet.has(k)) reserveCols.forEach(c=>{ const v=num(r[c.i]); if(v!==0){
+      if(v<0) console.warn('Отрицательный резерв в 1С: '+k+' · '+c.name+' · '+v+' шт. Проверьте строку при отгрузке.');
+      reserveBy[c.name]=(reserveBy[c.name]||0)+v; reserveSum+=v;
       const e=reserveBySup[k]||(reserveBySup[k]={qty:0,wh:{}}); e.qty+=v; e.wh[c.name]=(e.wh[c.name]||0)+v; } });
     if(sum<=0 && inbSum<=0) continue;
     if(!supSet.has(k)){ skipped[k]=(skipped[k]||0)+sum+inbSum;
@@ -359,7 +361,7 @@ if(kind==='stock'){
   /* Резерв по кодам (с 28.10.2026 ведомость его показывает): товар, который собирают в отгрузку. В остаток
      `bySup` НЕ входит. Копим по дням — по нему видно, какая машина уже в сборке, и (когда наберётся история)
      приход партий можно будет считать по полному остатку «свободный + резерв», не боясь снятого резерва. */
-  if(reserveSum>0) RD.whHistory[dateArg].reserve=reserveBySup;
+  if(Object.keys(reserveBySup).length) RD.whHistory[dateArg].reserve=reserveBySup;
   const hDays=Object.keys(RD.whHistory).sort();
   console.log('История своего склада: '+(wasPoint?'ОБНОВЛЕНА':'добавлена')+' точка '+dateArg
     +' · всего дней '+hDays.length+' ['+hDays[0]+' … '+hDays[hDays.length-1]+']');
@@ -408,7 +410,7 @@ const label={stock:'Остатки своих складов',china:'В пути
 const uk=Object.keys(skipped);
 console.log('\n'+label+' на '+dateArg+': позиций '+Object.keys(bySup).length+' · '+total.toLocaleString('ru-RU')+' шт');
 if(kind==='stock') Object.entries(byWh).forEach(([n,v])=>console.log('   '+n+': '+v.toLocaleString('ru-RU')+' шт'));
-if(kind==='stock' && reserveSum>0) console.log('Резерв (собирают в отгрузку, в остаток НЕ входит): '+Math.round(reserveSum).toLocaleString('ru-RU')+' шт · '
+if(kind==='stock' && Object.keys(reserveBySup).length) console.log('Резерв по ведомости (с учётом знака, отдельно от свободного остатка): '+Math.round(reserveSum).toLocaleString('ru-RU')+' шт · '
   +Object.entries(reserveBy).map(([n,v])=>n+' '+Math.round(v).toLocaleString('ru-RU')).join(' · '));
 /* Коды не из каталога — это РОЗНИЧНЫЕ товары продавца, которых нет ни на ВБ, ни на Озоне
    (подтверждено 28.08.2026). Их пропуск — норма, а не потеря данных: связывать их с
