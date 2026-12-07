@@ -51,7 +51,7 @@ const num = v => {
 const wb = XLSX.readFile(file);
 const sh = wb.Sheets[wb.SheetNames[0]];
 const rows = XLSX.utils.sheet_to_json(sh, { header: 1, raw: false, defval: "" });
-const head = rows[0].map(x => String(x).trim());
+const head = rows[0].map(x => String(x).trim().replace(/,\s*(?:₽|руб\.?)$/i, ', руб'));
 const idx = n => head.findIndex(h => h.toLowerCase() === n.toLowerCase());
 const need = { art: idx("Артикул"), spend: idx("Расход, руб"), clicks: idx("Клики"), cpc: idx("CPC, руб"), sales: idx("Продажи, руб") };
 for (const [k, v] of Object.entries(need)) {

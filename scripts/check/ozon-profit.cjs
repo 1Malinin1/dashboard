@@ -40,7 +40,7 @@ async function checkOzon(url, dir) {
           const rate=ozTerms().commission/100, bo=ozBuyoutFor(r.date);
           const sum=(f)=>lines.reduce((s,line)=>s+f(...line),0)/100*bo;
           const realized=sum((cap,paid,partner=0)=>paid+partner);
-          const fee=sum((cap,paid,partner=0)=>Math.round(Math.max(cap*rate*.01,paid+partner-cap*(1-rate))+1e-8));
+          const fee=sum((cap,paid,partner=0,posted)=>posted ?? Math.round(Math.max(cap*rate*.01,paid+partner-cap*(1-rate))+1e-8));
           charges=fee+r.ordRub*bo*(fixed-ozTerms().commission)/100;
           if(!r.estimated || Math.abs(r.revenue-realized)>.01 || Math.abs(r.saleFee-fee)>.01)return true;
         }

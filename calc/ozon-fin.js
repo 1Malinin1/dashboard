@@ -40,11 +40,13 @@
   function estimateSales(lines, quantity, amounts, terms, buyout, label) {
     let cap = 0, paid = 0, partners = 0, commission = 0;
     const orders = Object.values(lines || {});
-    for (const [base, price, partner = 0] of orders) {
+    for (const [base, price, partner = 0, postedFee] of orders) {
       if (![base, price, partner].every(Number.isSafeInteger) || base <= 0 || price <= 0 || partner < 0)
         throw Error('Ozon: неверная сумма заказа, ' + label);
       cap += base; paid += price; partners += partner;
-      commission += saleFeeCents(base, price, partner, terms.commission);
+      if (postedFee !== undefined && (!Number.isSafeInteger(postedFee) || postedFee < 0))
+        throw Error('Ozon: неверное начисление за продажу, ' + label);
+      commission += postedFee ?? saleFeeCents(base, price, partner, terms.commission);
     }
     if (orders.length !== quantity || cap !== Math.round(amounts[0] * 100) || paid !== Math.round(amounts[2] * 100))
       throw Error('Ozon: суммы или количество не совпали с детализацией заказов, ' + label);

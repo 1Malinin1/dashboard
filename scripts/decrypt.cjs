@@ -53,6 +53,11 @@ fs.writeFileSync(path.join(OUT, 'wb-reports.js'),
   + 'const BAKED_FUNNEL=' + JSON.stringify(bakedFunnel) + ';\n'
   + 'const MODELED_FINANCE=' + JSON.stringify(modeled) + ';\n');
 
+const latestOrder = series => (series && Array.isArray(series.dates) && series.dates.length)
+  ? series.dates.reduce((last, date) => date > last ? date : last, '')
+  : 'нет дат';
 console.log('OK: decrypted/wb-data.js (' + payload.REAL_DATA.catalog.length + ' товаров) + wb-reports.js '
   + '(' + payload.BAKED_FINANCE.length + ' фин.агрегатов, ' + payload.BAKED_ADS.length + ' рекл.агрегатов, ' + bakedFunnel.length + ' строк воронки)'
-  + ' · период снимка: ' + payload.BAKED_PERIOD);
+  + '\nПоследний день заказов ВБ — ' + latestOrder(payload.REAL_DATA.orderSeries)
+  + ', Ozon — ' + latestOrder(payload.REAL_DATA.ozon && payload.REAL_DATA.ozon.orderSeries)
+  + '\nАрхивная подпись периодов отчётов ВБ — ' + payload.BAKED_PERIOD);
