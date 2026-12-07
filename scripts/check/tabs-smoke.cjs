@@ -21,6 +21,43 @@ async function checkTabs(url) {
     await unlockDashboard(page, process.env.VERIFY_CODE);
     await page.locator('#recList:not(:empty)').waitFor({ state: 'attached' });
     const hasOzon = await page.evaluate(() => Boolean(RD.ozon && RD.ozon.orderSeries));
+    const stockCheck = await page.evaluate(() => {
+      const failures = [];
+      const expect = (ok, message) => { if (!ok) failures.push(message); };
+      for (const [sup, group] of [['1','18.Пушкары'], ['2','18+Толокары'], ['3','18.Светофоры'],
+        ['429597','Набор для бокса'], [429598,'Набор для бокса']]) {
+        const test = (days, eta) => adStockPolicy(sup, group, 100, days, eta);
+        expect(test(119.99).limited && test(119.99).pause, 'пауза до 120 у '+sup);
+        expect(!test(120).pause && test(120).growth && test(179.99).launch, 'сохранение от 120 у '+sup);
+        expect(!test(180).growth && !test(180).launch, 'рост от 180 у '+sup);
+        expect(!test(30, 30).growth && test(200, 201).pause, 'подтверждённый срок у '+sup);
+      }
+      for (const group of ['Набор для бокса', 'Машинки', 'Набор со светофором', '']) {
+        const p = adStockPolicy('512179',group,100,2,null);
+        expect(!p.limited && !p.pause && !p.growth && !p.launch, 'пробная категория '+group);
+      }
+      const low = adStockPolicy('512179','Набор для бокса',99,2,null);
+      expect(low.launch && !low.pause && !low.growth, '100 штук только для запуска');
+      expect(adStockPolicy('512179','Набор для бокса',0,200,null).pause, 'отсутствие товара');
+      const wb = adRows(), oz = RD.ozon?.orderSeries ? ozAdRows() : [];
+      const expected = new Map([['429597',true],['429598',true],['512179',false],['487175',true],['500174',true]]);
+      for (const [mp, rows] of [['ВБ',wb], ['Ozon',oz]]) {
+        if (mp==='Ozon' && !RD.ozon?.orderSeries) continue;
+        const products = new Map(rows.map(r => [String(r.sup),r]));
+        for (const [sup, limited] of expected) {
+          if (products.has(sup)) expect(products.get(sup).stockPolicy.limited===limited, mp+' '+sup);
+        }
+      }
+      if (oz.length) {
+        const row = {sup:'512179', rev:100, be:50, drr:1, margin:40, recentClicks:true};
+        const make = (sup,days) => ({...row,sup,stockPolicy:adStockPolicy(sup,'Набор для бокса',150,days)});
+        const result = ozAdGrowthCandidates([make('429597',119),make('429598',150),make('512179',2)]);
+        expect(result.length===1 && result[0].sup==='512179','отбор Ozon внутри смешанной склейки');
+      }
+      return {failures, wb:wb.length, oz:oz.length};
+    });
+    assert.deepEqual(stockCheck.failures, [], 'Отбор рекламы по запасу на ВБ и Ozon');
+    console.log('РЕК-44: ВБ '+stockCheck.wb+' строк, Ozon '+stockCheck.oz+' строк. Границы и смешанная склейка проверены.');
     const nav = page.locator('.tab-btn[data-tab]');
     assert.deepEqual((await nav.evaluateAll(bs => bs.map(b => b.dataset.tab))).sort(), Object.keys(panels).sort(), 'Список вкладок');
     let states = 0;

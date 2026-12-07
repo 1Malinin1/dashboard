@@ -5765,7 +5765,7 @@ async function fdbRefreshCache(){
   _prodCache=null; _prodContCache=null; _facCache=null; _prodSigCache=null;  // заказы на производство, контейнеры, коды фабрики
   _srMgCache=null;   // маржа ВБ по коду за 7 дней (вердикт «Запаса и темпа»)
   _srNewCache=null;  // новинки: первый заказ по коду (ЗАП-27)
-  _adMskCache=null; _adMskHeld={};  // московский запас для рекламы — за вычетом собранного в паллеты
+  _adSupplyCache={}; _adMskCache=null; _adMskHeld={};  // московский запас для рекламы — за вычетом собранного в паллеты
 }
 
 let FINANCE_CACHE=[];      // свод по (дата+артикул), пересобирается из построчных данных
@@ -7840,6 +7840,83 @@ function adOutGroups(){ return new Set((RD&&RD.meta&&RD.meta.adOutGroups)||[]); 
 const AD_NOTAG="без склейки";
 const adGroupOf = c => c.adGroup || c.category || "Без категории";
 const adTagOf   = c => c.adTag || c.adGroup || AD_NOTAG;
+const AD_STOCK_RULE = "РЕК-44: покрытие 120/180 дней проверяем у пушкаров (толокаров), светофоров и груш 429597 и 429598. Для остальных товаров дни запаса показываем для закупки.";
+function adUsesStockHorizon(sup, group){
+  if(["429597","429598"].includes(String(sup).trim())) return true;
+  const category=String(group||"").trim().replace(/^18\s*[.+]\s*/,"").toLowerCase();
+  return ["пушкары","толокары","светофоры"].includes(category);
+}
+// Причины разделены: покрытие от 120 до 180 дней допускает действующую рекламу.
+function adStockPolicy(sup,group,onMarket,days,toReceipt){
+  const limited=adUsesStockHorizon(sup,group);
+  const dated=toReceipt!=null && toReceipt>=0;
+  const below=n=>limited && days!=null && days<n;
+  const span=n=>"покрытие "+adFmtD(days)+" дн из "+n+(dated?" до приёмки":" дн");
+  const pause=onMarket<=0?"нет доступного товара на площадке":
+    below(dated?toReceipt:120)?span(dated?toReceipt:120):"";
+  const growth=pause || (limited && days==null?"проверить темп продаж":below(dated?toReceipt:180)?span(dated?toReceipt:180):"");
+  const launch=onMarket<100?"для запуска нужно 100 шт. на площадке":growth;
+  return {limited,days,pause,growth,launch};
+}
+let _adSupplyCache={};
+// Покрытие по коду и площадке на дату среза. Выбранный период рекламной статистики его не меняет.
+function adSupplyBySup(mp){
+  if(_adSupplyCache[mp]) return _adSupplyCache[mp];
+  const oz=mp==="ozon", source=oz?RD.ozon:RD, series=source?.orderSeries||{};
+  const dates=series.dates||[], orders=(oz?series.byArt:series.bySku)||{};
+  const asOf=(oz?source?.meta?.stockDate:source?.meta?.stockSnapshotDate) || RD.warehouse?.date || dates.at(-1);
+  const map=new Map();
+  const rate=(line,n)=>{
+    const start=Math.max(0,dates.length-n);
+    let units=0;
+    for(let i=start;i<dates.length;i++) units+=line[i]||0;
+    return units/Math.max(1,dates.length-start);
+  };
+  for(const card of source?.catalog||[]){
+    const sup=String((oz?card.sku:card.supplierCode)??"").trim();
+    if(!sup) continue;
+    if(!map.has(sup)) map.set(sup,{onMarket:0,inTransit:0,week:0,month:0,receipt:null});
+    const s=map.get(sup), line=orders[card.sku]||[];
+    const bo=buyoutOf(mp,card.sku,oz?(source.meta?.buyoutAll||1):adBuyout());
+    s.week+=rate(line,7)*bo; s.month+=rate(line,28)*bo;
+    s.onMarket+=Number(oz?card.ozStock:card.wbStock)||0;
+    if(oz) s.inTransit+=Number(card.ozWay)||0;
+  }
+  // Отправленные продавцом партии ВБ. Автоматическое предположение по снижению остатка Клина сюда не входит.
+  if(!oz) for(const shipment of RD.shipments||[]){
+    const s=map.get(String(shipment.sup));
+    if(s && shipment.mp==="wb" && shipment.src!=="klin" && shipment.left>0) s.inTransit+=Number(shipment.left);
+  }
+  // Общая дата производства или прибытия на склад продавца не подтверждает приёмку конкретной площадкой.
+  for(const batch of Object.values(RD.inbound||{})){
+    if(batch.mp!==mp || batch.src==="prod-plan") continue;
+    for(const [sup,qty] of Object.entries(batch.bySup||{})){
+      const s=map.get(sup), sale=batch.etaSaleBySup?.[sup]||batch.etaSale;
+      const left=Math.round((Date.parse(sale)-Date.parse(asOf))/86400000);
+      if(s && qty>0 && Number.isFinite(left) && left>=0 && (s.receipt==null || left<s.receipt)) s.receipt=left;
+    }
+  }
+  for(const [sup,s] of map){
+    const wh=RD.warehouse?.bySup?.[sup]?.wh||{};
+    let free=Resupply.sharedFreeStock(wh);
+    if(!oz) for(const [name,qty] of Object.entries(wh)) if(whKey(name)==="klin") free+=qty;
+    const speed=Math.max(s.week,s.month);
+    // При известной дате проверяем, доживёт ли имеющийся запас до поступления самой партии.
+    s.days=speed>0?(s.onMarket+free+(s.receipt==null?s.inTransit:0))/speed:null;
+  }
+  return (_adSupplyCache[mp]=map);
+}
+function adProductStock(mp,sup,group,onMarket){
+  const s=adSupplyBySup(mp).get(String(sup).trim());
+  return adStockPolicy(sup,group,onMarket,s?.days,s?.receipt);
+}
+function adStockLabel(policy,active){
+  if(active && policy.pause) return "Пауза: "+policy.pause;
+  const reason=active?policy.growth:policy.launch;
+  if(reason) return (active?"Без увеличения: ":"Отложить запуск: ")+reason;
+  if(!policy.limited) return "Пробная категория";
+  return policy.days==null?"Проверить темп продаж":"Запаса достаточно";
+}
 // группы, у которых склейки заданы по-настоящему (для пометки в списке)
 function adRealGroups(){ const s=new Set(); (RD&&RD.catalog||[]).forEach(c=>{ if(c.adGroup) s.add(c.adGroup); }); return s; }
 // строки по рекламе: статистика кампаний + склейка из каталога
@@ -7950,7 +8027,7 @@ function adPerfRows(R){
     const sup=(""+(c.supplierCode||"")).trim();
     const m=msk[sup]||0, fbo=c.wbStock||0, cover=m+fbo;
     const spd=(e.totOrd||0)/days*buyoutOf("wb",sku,bo);
-    return {sku, sup, name:c.name||sku,
+    return {sku, sup, name:c.name||sku, stockPolicy:adProductStock("wb",sup,adGroupOf(c),fbo),
       msk:m, fbo, cover, spd, coverDays: spd>0? cover/spd : (cover>0? Infinity : 0),
       group:c.sku!=null? adGroupOf(c) : "—", tag:c.sku!=null? adTagOf(c) : "—", category:c.category||"",
       spend:e.spend, ord:e.ord, rub:e.rub, othOrd:e.othOrd, othRub:e.othRub,
@@ -8130,19 +8207,11 @@ function adRows(){
       x.abc = sh<=0.8? "A" : (sh<=0.95? "B" : "C");
       x.share = tot? x.rub/tot*100 : 0; x.tagTotal=tot; });
   });
-  /* ДОЖИВЁТ ЛИ ТОВАР ДО ПАРТИИ БЕЗ РЕКЛАМЫ (продавец 30.10.2026: «зачем включать рекламу на то, что и так
-     закончится до прихода партии»). Весь запас бизнеса (ВБ + Ozon + свои склады) при нынешнем темпе с сезоном
-     (`srRows().days`) против дней до ближайшей партии (`etaLeft`; партии нет — 6 мес, раньше новая не придёт).
-     Кончится раньше — реклама только ускорит распродажу и оставит карточку пустой до прихода. */
-  let bizBy={}; try{ srRows().forEach(x=>{ bizBy[x.sup]={days:x.days, eta:(x.etaLeft>0? x.etaLeft : PLAN_HZ), etaD:x.eta}; }); }catch(e){ bizBy={}; }
   rows.forEach(r=>{
-    const B=bizBy[r.sup]; r.bizDays=B? B.days : null; r.toBatch=B? B.eta : null;
-    const short = B && B.days!=null && B.days<B.eta;
-    r.ok = r.abc==="A" && r.coverDays>=AD_MIN_STOCK_DAYS && !short;
-    r.why = r.abc!=="A" ? "не категория A"
-      : (r.cover<=0 ? "нет остатка ни на FBO, ни в Москве"
-      : (r.coverDays<AD_MIN_STOCK_DAYS ? "запаса на "+Math.round(r.coverDays)+" дн"
-      : (short ? "кончится и без рекламы: запаса на "+Math.round(B.days)+" дн, "+(B.etaD? "партия через "+B.eta+" дн" : "новая партия не раньше чем через 6 мес") : "")));
+    r.stockPolicy=adProductStock("wb",r.sup,r.group,r.fbo);
+    const active=r.adSpendNow/(r.adNowDays||1)>=AD_NOW_MIN_DAY;
+    r.why=r.abc!=="A"?"не категория A":(active?r.stockPolicy.growth:r.stockPolicy.launch);
+    r.ok=!r.why;
   });
   return dropOut(rows);                     // товары «На вывод» — см. showOut
 }
@@ -8182,7 +8251,7 @@ const adStockBucketN = v => v==="нет остатка"? 0 : (v.startsWith("ме
 const adRunBucket = r => !(r.adSpend>0)? "нет РК"
   : (r.adSpend<AD_MIN_SPEND? "мелкий расход"          // рубль-два перелива — не кампания
   : (r.cover<=0? "РК: остатка на ВБ нет"
-  : (r.coverDays<AD_MIN_STOCK_DAYS? "РК: запаса меньше "+AD_MIN_STOCK_DAYS+" дн"
+  : (r.stockPolicy?.pause? "РК: запаса мало по РЕК-44"
   : (r.adDrr!=null && r.adDrr<=AD_DRR_GOAL? "РК в цели" : "РК выше цели"))));
 const adRunBucketN = v => v.startsWith("РК: остатка")? 0 : (v.startsWith("РК: запаса")? 1
   : (v==="РК выше цели"? 2 : (v==="РК в цели"? 3 : (v==="мелкий расход"? 4 : 5))));
@@ -8317,7 +8386,7 @@ function renderAdsTab(){
   const CR=adCandRange(), CG=CR? adPerfAgg(CR.from,CR.to) : null;
   const adPerTxt = CR? adRangeTxt(CR.from,CR.to)+(CG&&CG.days? (CG.days<adNDays(CR.from,CR.to)? " (выгрузки рекламы есть за "+CG.days+" из "+adNDays(CR.from,CR.to)+" дн)" : "")
     : " (выгрузок рекламы за эти дни нет)") : "—";
-  const risk=[...all].filter(r=>r.adSpend>=AD_MIN_SPEND && r.coverDays<AD_MIN_STOCK_DAYS).sort((a,b)=>b.adSpend-a.adSpend);
+  const risk=[...all].filter(r=>r.adSpend>=AD_MIN_SPEND && r.stockPolicy.pause).sort((a,b)=>b.adSpend-a.adSpend);
   const riskSpend=risk.reduce((a,r)=>a+r.adSpend,0);
   const drop=S(all.filter(r=>r.abc==="A" && !r.ok));
   const totRub=all.reduce((a,r)=>a+r.rub,0), candRub=cand.reduce((a,r)=>a+r.rub,0);
@@ -8326,7 +8395,7 @@ function renderAdsTab(){
     {lbl:"Кандидатов под рекламу", val:cand.length+" из "+all.length,
      valColor:cand.length?"var(--accent)":"var(--text-1)",
      tip:`<div class="t-hd">Кто попадает в кандидаты</div>`
-       +tr2("Категория A внутри своей склейки")+tr2("и запаса на ВБ (FBO + Москва) хватает на "+AD_MIN_STOCK_DAYS+"+ дней")
+       +tr2("Категория A внутри своей склейки")+tr2(AD_STOCK_RULE)
        +tr2("Всего в выборке",all.length)+tr2("Категория A",all.filter(r=>r.abc==="A").length)
        +tr2("Из них отсеяно по остатку",drop.length)},
     {lbl:"Их выручка за период, ₽", val:fmt(Math.round(candRub))},
@@ -8388,15 +8457,15 @@ function renderAdsTab(){
      и цифры не было там, где она нужнее всего. Теперь и то и другое. */
   const adCell = r => { if(!(r.adSpend>0)) return `<td class="d-zero">—<span class="sub2 mut">нет РК</span></td>`;
     if(r.adSpend<AD_MIN_SPEND) return `<td class="muted">${fmt(Math.round(r.adSpend))}<span class="sub2 mut">мелкий расход</span></td>`;
-    const risk = r.coverDays<AD_MIN_STOCK_DAYS, bad = !(r.adDrr<=AD_DRR_GOAL);
+    const risk = !!r.stockPolicy.pause, bad = !(r.adDrr<=AD_DRR_GOAL);
     return `<td class="${risk||bad?"crit":""}" style="font-weight:${risk?700:500}">${fmt(Math.round(r.adSpend))}`
       +`<span class="sub2 ${bad?"crit":"mut"}">ДРР ${adDrrTxt(r.adDrr)}</span>`
-      +(risk? `<span class="sub2 crit">${r.cover<=0? "остатка нет" : "запас "+adFmtD(r.coverDays)+" дн"}</span>`:"")
+      +(risk? `<span class="sub2 crit">${esc(r.stockPolicy.pause)}</span>`:"")
       +`</td>`; };
   const body = r => `<td>${abcBadge(r.abc)}</td>`
       +`<td style="font-weight:650">${fmt(Math.round(r.rub))}<span class="sub2 mut">${r.share.toFixed(1).replace(".",",")}% склейки</span></td>`
       +`<td>${fmt(r.qty)}<span class="sub2 mut">${r.spd.toLocaleString("ru-RU",{maximumFractionDigits:1})}/дн</span></td>`
-      +`<td class="${r.cover?"":"d-zero"}">${r.cover? fmt(r.cover):"—"}<span class="sub2 ${r.coverDays<AD_MIN_STOCK_DAYS?"crit":"mut"}">${adCoverTxt(r)}</span></td>`
+      +`<td class="${r.cover?"":"d-zero"}">${r.cover? fmt(r.cover):"—"}<span class="sub2 ${r.stockPolicy?.pause?"crit":"mut"}">${adCoverTxt(r)}</span></td>`
       +adCell(r)
       +`<td>${fmt(r.imp)}</td><td>${r.ctr.toFixed(1).replace(".",",")}</td><td>${r.cr.toFixed(2).replace(".",",")}</td>`
       +`<td>${fmt(Math.round(r.price))}</td>`
@@ -8413,7 +8482,7 @@ function renderAdsTab(){
     cand.forEach(r=>{ html+=`<tr>`+cell(r)+`<td>${esc(r.tag)}</td>`+body(r)+`</tr>`; });
     if(drop.length){
       html+=`<tr class="row-sep"><td colspan="14" class="grp-head" style="padding-top:14px;color:var(--text-2)"><span class="grp-in">`
-        +`Категория A, но рекламу не запускаем — товара не хватит: на ВБ меньше чем на ${AD_MIN_STOCK_DAYS} дней или весь запас кончится до прихода партии и без рекламы (причина — в колонке «Решение»):</span></td></tr>`;
+        +`Категория A с ограничением по запасу. Причина указана в колонке «Решение».</span></td></tr>`;
       drop.forEach(r=>{ html+=`<tr style="opacity:.62">`+cell(r)+`<td>${esc(r.tag)}</td>`+body(r)+`</tr>`; });
     }
     /* ТРЕТИЙ БЛОК — ЧТО ВЫКЛЮЧАТЬ. «Кандидаты» показывают только категорию A, поэтому
@@ -8592,6 +8661,7 @@ function ozAdMap(){                       // код 1С → {group, tag} из к
   ((RD&&RD.catalog)||[]).forEach(c=>{ const s=(""+(c.supplierCode||"")).trim(); if(!s) return;
     const e=m[s]||(m[s]={});
     if(c.adGroup && !e.group) e.group=c.adGroup;
+    if(c.category && !e.category) e.category=c.category;
     if(c.adTag   && !e.tag)   e.tag=c.adTag; });
   return (_ozAdMapCache=m);
 }
@@ -8654,24 +8724,30 @@ function ozAdRows(Wn){
   const by={};
   // fee — ФАКТ оплаты за заказ из отчёта Ozon (дни, за которые он загружен), см. ozOrderFeeOn
   // revNC — выручка дней, где у товара нет себестоимости: безубыточный ДРР по ним был бы фантомом (≈ 100% − тариф)
-  fin.forEach(r=>{ const e=by[r.sku]||(by[r.sku]={ordRub:0,rev:0,qty:0,oq:0,cogs:0,spend:0,fee:0,revNC:0,preAdProfit:0});
+  fin.forEach(r=>{ const e=by[r.sku]||(by[r.sku]={ordRub:0,rev:0,revenue:0,profit:0,qty:0,oq:0,cogs:0,spend:0,fee:0,revNC:0,preAdProfit:0});
     const basis=r.tariffRevenue??r.revenue;
     e.ordRub+=r.ordRub; e.rev+=basis; e.qty+=r.qty; e.oq+=r.ordQty||0; e.cogs+=r.cogs||0;
+    e.revenue+=r.revenue; e.profit+=r.profit;
     if(!r.hasCost) e.revNC+=basis;
     else e.preAdProfit+=r.profit+r.ad;
     e.spend+=r.ad; if(r.feeFact) e.fee+=(r.fee||0); });
   const cat={}; (O.catalog||[]).forEach(c=>cat[""+c.sku]=c);
   const keys=new Set([...Object.keys(by), ...Object.keys(fact), ...Object.keys(cat)]);
   const rows=[];
+  const lastClicks=(O.meta?.adSpend?.parts||[]).reduce((last,p)=>!last || p.to>=last.to?p:last,null);
   keys.forEach(sup=>{
     const a=by[sup]||{ordRub:0,rev:0,qty:0,oq:0,cogs:0,spend:0,fee:0,revNC:0}, c=cat[sup], e=M[sup]||{};
+    const group=c?.adGroup||e.group||c?.wbCategory||e.category||c?.category||"(без группы)";
+    const stock=c?.ozStock||0, stockPolicy=adProductStock("ozon",sup,group,stock);
+    const perf=lastClicks?.perf?.[sup];
+    const recentClicks=Number(perf?.clk)>0 || Number(perf?.cl)>0;
     rows.push({sup, ozonSku:(c&&c.ozonSku)||null, name:(c&&c.name)||sup, cat:(c&&c.category)||"",
-      group:e.group||"(без группы)", tag:e.tag||"(без склейки)",
+      group:e.group||"(без группы)", tag:e.tag||"(без склейки)", stockPolicy,recentClicks,
       spend:a.spend, spendFact:fact[sup]||0, spendFee:a.fee,
       spendRate:Math.max(0,a.spend-(fact[sup]||0)-a.fee),
       isFact:(fact[sup]||0)>0,
       ordRub:a.ordRub, rev:a.rev, qty:a.qty, oq:a.oq, cogs:a.cogs, revNC:a.revNC, preAdProfit:a.preAdProfit||0,
-      stock:(c&&c.ozStock)||0, days:nDays});
+      margin:a.revenue>0 && !a.revNC ? a.profit/a.revenue*100 : null, stock, days:nDays});
   });
   rows.forEach(r=>{ r.drr = r.rev>0? r.spend/r.rev*100 : (r.spend>0? Infinity : 0);
     r.cpo = r.oq>0? r.spend/r.oq : (r.spend>0? Infinity : 0);           // цена заказа: расход ÷ заказы, шт
@@ -8679,6 +8755,12 @@ function ozAdRows(Wn){
     r.spd = r.days? r.qty/r.days : 0;
     r.coverDays = r.spd>0? r.stock/r.spd : (r.stock>0? Infinity : 0); });
   return rows;
+}
+function ozAdGrowthCandidates(rows){
+  return rows.filter(r=>r.rev>0 && r.be!=null && r.drr<OZ_DRR_GOAL &&
+    r.margin>(srIsNew(r.sup,"ozon")?10:20) &&
+    !(r.recentClicks?r.stockPolicy.growth:r.stockPolicy.launch))
+    .sort((a,b)=>b.rev-a.rev);
 }
 function ozAdLevels(rows){
   const mk=list=>{ const sp=list.reduce((a,r)=>a+r.spend,0);
@@ -8817,7 +8899,7 @@ function renderAdsOzon(){
   let list=rows.filter(r=>act(r) || act(bMap[r.sup]));
   // фокус из «Рекомендаций» (ключ — код 1С): показываем ровно позиции правила
   const ozFocused=!!(recFocus && recFocus.tab==="ads" && recFocus.keys.size);
-  if(ozFocused) list=focusApply(list);
+  if(ozFocused) list=focusApply(rows);
   else if(_ozAdTagFilter) list=list.filter(r=>r.tag===_ozAdTagFilter);
   if(q) list=list.filter(r=>matchQ(r.sup,r.name,q) || (""+(r.ozonSku||"")).includes(q));
   const tagAgg={}; L.tags.forEach(t=>tagAgg[t.key]=t);
@@ -8844,7 +8926,7 @@ function renderAdsOzon(){
   const noB=cmp && !rowsB;
   el.innerHTML=`<thead><tr>`
     +`<th class="metric">Товар</th><th>Склейка</th><th>Заказы, шт</th><th>Заказано, ₽</th><th>Выручка в выкупе, ₽</th>`
-    +`<th>Расход, ₽</th><th>ДРР товара</th><th>ДРР склейки</th><th>CPO, ₽</th><th>Остаток Ozon</th><th>Хватит, дн</th></tr></thead><tbody>`
+    +`<th>Расход, ₽</th><th>ДРР товара</th><th>ДРР склейки</th><th>CPO, ₽</th><th>Остаток Ozon</th><th>Хватит, дн</th><th title="${esc(AD_STOCK_RULE)}">Отбор по запасу</th></tr></thead><tbody>`
     +(list.length? list.map(r=>{
       const T=tagAgg[r.tag]||{sp:0,drr:0,be:null}, b=bMap[r.sup]||null, TB=LB? (tB[r.tag]||zero) : null;
       const own = r.spend>0? ozDrrBadgeBe(r.drr, r.be) : `<span class="mut">—</span>`;
@@ -8870,8 +8952,8 @@ function renderAdsOzon(){
         +`<td>${esc(r.tag)}</td><td>${fmt(Math.round(r.oq))}${Bq}</td><td>${fmt(Math.round(r.ordRub))}</td><td>${fmt(Math.round(r.rev))}${Brv}</td>`
         +`<td>${spCell}${Bsp}</td><td>${own}${beL}${Bdr}</td><td>${tg}${Btg}</td>`
         +`<td>${r.oq>0&&r.spend>0? fmt(Math.round(r.cpo)) : (r.spend>0? "нет заказов" : "—")}${Bcp}</td>`
-        +`<td>${fmt(r.stock)}</td><td>${r.coverDays===Infinity? "∞" : (r.spd>0? Math.round(r.coverDays):"—")}</td></tr>`;
-    }).join("") : `<tr><td colspan="11" class="mut">Нет данных за выбранный период.</td></tr>`)
+        +`<td>${fmt(r.stock)}</td><td>${r.stockPolicy.days==null?"—":adFmtD(r.stockPolicy.days)}</td><td>${esc(adStockLabel(r.stockPolicy,r.recentClicks))}</td></tr>`;
+    }).join("") : `<tr><td colspan="12" class="mut">Нет данных за выбранный период.</td></tr>`)
     +`</tbody>`;
 }
 /* Сортировка в «Отдаче» — ВНУТРИ склейки: сами склейки всегда идут по расходу сверху вниз
@@ -9019,7 +9101,7 @@ function renderAdsPerf(){
       +`<span class="sub2 mut">выручка по всем ${(fullByTag[t]||l).length} карточкам склейки</span></td>`
       +`<td colspan="2"></td>`
       +`<td style="font-weight:700" class="${a.msk?"":"d-zero"}">${a.msk? fmt(a.msk):"—"}`
-      +`<span class="sub2 ${a.coverDays<AD_MIN_STOCK_DAYS?"crit":"mut"}">${adCoverTxt(a)}</span></td>`
+      +`<span class="sub2 mut">${adCoverTxt(a)}</span></td>`
       +`<td style="font-weight:700">${fmt(Math.round(a.sp))}${nb? bl("нет данных") : (ab? bl(fmt(Math.round(ab.sp)),adDltHtml(adDeltaPct(a.sp,ab.sp,nA,nB),0)) : "")}</td>`
       +`<td style="font-weight:700">${fmt(Math.round(a.rA))}${nb? bl("нет данных") : (ab? bl(fmt(Math.round(ab.rA)),adDltHtml(adDeltaPct(a.rA,ab.rA,nA,nB),1)) : "")}</td>`
       /* У СКЛЕЙКИ «ДРР с ассоциативными» НЕ ПОКАЗЫВАЕМ: заказы соседей — это карточки
@@ -9038,7 +9120,7 @@ function renderAdsPerf(){
         +`<span class="sub2 mut">${esc(r.category)}</span></td>`
         +`<td class="ad-art">${skuLink(r.sku)}</td><td class="ad-art">${esc(r.sup)}</td>`
         +`<td class="${r.msk?"":"d-zero"}">${r.msk? fmt(r.msk):"—"}`
-        +`<span class="sub2 ${r.coverDays<AD_MIN_STOCK_DAYS?"crit":"mut"}">${adCoverTxt(r)}</span></td>`
+        +`<span class="sub2 ${r.stockPolicy?.pause?"crit":"mut"}">${adCoverTxt(r)}</span></td>`
         +`<td>${fmt(Math.round(r.spend))}${nb? bl("нет данных") : (b? bl(fmt(Math.round(b.spend)),adDltHtml(adDeltaPct(r.spend,b.spend,nA,nB),0)) : "")}</td>`
         +`<td>${fmt(Math.round(r.revA))}<span class="sub2 mut">свой ${fmt(Math.round(r.revD))}</span>${nb? bl("нет данных") : (b? bl(fmt(Math.round(b.revA)),adDltHtml(adDeltaPct(r.revA,b.revA,nA,nB),1)) : "")}</td>`
         +`<td>${adDrrBadge(r.drrA)}${nb? bl("нет данных") : (b? (b.spend>0? bl(adDrrTxt(b.drrA),(r.spend>0&&isFinite(r.drrA)&&isFinite(b.drrA))? adDltPp(r.drrA,b.drrA,adDrrDirCls("wb",r.drrA,b.drrA)) : "") : bl("не крутилась")) : "")}</td>`
@@ -9529,8 +9611,8 @@ function renderAdHowTo(){
     +`<div class="howto-s">`
     +[`Берём группу и делим товары на СКЛЕЙКИ — карточки, слитые в одну: в выдаче они конкурируют как одна позиция`,
       `Внутри каждой склейки считаем выручку за выбранный период — ${adPeriodTxt()} — и раскладываем по Парето: до 80% накопленной доли — A, до 95% — B, остальное C`,
-      `Смотрим остаток в МОСКВЕ по FBS и делим на продажи в день → на сколько дней его хватит`,
-      `Кандидат = категория A И запаса на ВБ (FBO + свой московский FBS) хватает минимум на ${AD_MIN_STOCK_DAYS} дней`,
+      `Для нового запуска проверяем наличие 100 шт. на площадке. Покрытие по коду учитывает доступный площадке свободный склад и темп за 7 и 28 дней.`,
+      AD_STOCK_RULE,
       `Остальные товары склейки едут на ассоциативных конверсиях — реклама на них не ставится`,
       `Колонка «Реклама ₽» показывает, что уже крутится: красным — деньги идут в товар, которого на ВБ почти не осталось`]
       .map(x=>`<span>${esc(x)}</span>`).join('<i>→</i>')+`</div>`
@@ -9550,6 +9632,8 @@ function exportAdsXLSX(){
   const rows=[...all].sort((a,b)=>(b.ok-a.ok)||(b.rub-a.rub));
   const cols=[
     {h:"Решение", v:r=>r.ok?"БРАТЬ В РЕКЛАМУ":r.why, w:26},
+    {h:"Покрытие площадки для рекламы, дн", v:r=>r.stockPolicy.days==null?"":Math.round(r.stockPolicy.days), w:24},
+    {h:"Отбор по запасу", v:r=>adStockLabel(r.stockPolicy,r.adSpendNow/(r.adNowDays||1)>=AD_NOW_MIN_DAY), w:42},
     {h:"Группа", v:r=>r.group, w:16},
     {h:"Склейка", v:r=>r.tag, w:20},
     {h:"ABC внутри склейки", v:r=>r.abc, w:19},
@@ -9589,7 +9673,7 @@ function exportAdsXLSX(){
         +(G.cut.length? "; выгрузка "+G.cut.map(x=>adDM(x.from)+"–"+adDM(x.to)).join(", ")+" — пропорционально дням" : ""); })()],
     ["Склейки на дату", (RD.meta&&RD.meta.adTagsDate)? fmtDateLong(RD.meta.adTagsDate):"—"],
     ["Склад на дату", (RD.warehouse&&RD.warehouse.date)? fmtDateLong(RD.warehouse.date):"—"],
-    ["Правило отбора","категория A внутри своей склейки И запаса на ВБ хватает минимум на "+AD_MIN_STOCK_DAYS+" дней продаж"],
+    ["Правило отбора","Категория A внутри своей склейки. "+AD_STOCK_RULE],
     ["Запас на ВБ","FBO (склады Wildberries) + свой московский FBS-остаток. Нск-1 НЕ входит: он снабжает Ozon и сибирский FBS"],
     ["База Парето","выручка (заказано ₽): до 80% накопленной доли — A, до 95% — B, дальше C"],
     ["Область Парето","внутри каждой склейки отдельно, а не по всей группе"],
@@ -9809,7 +9893,7 @@ function srKpisWb(rows,WK){
     {lbl:"ВБ: поднять цену", val:up.length+(sh.length? " + "+sh.length : ""),
       valColor:hot.length?"var(--crit-txt)":"var(--text-1)",
       delta:hot.length? `<div class="delta down">заказов/дн: ${srNum1(ordHot)} → план ${srNum1(tgtHot)}</div>` : "",
-      tip:"«"+up.length+"» — на ВБ заказов больше 125% плана (порог репрайсера): товар кончится раньше, чем партия выйдет в продажу. Поднимите цену в репрайсере или снимите рекламу.\n"
+      tip:"«"+up.length+"» — на ВБ заказов больше 125% плана (порог репрайсера): товар кончится раньше, чем партия выйдет в продажу. Проверьте цену и план в репрайсере.\n"
         +(sh.length? "\n«+"+sh.length+"» — запаса не хватит даже одному Ozon: поднятие цены на ВБ поможет лишь частично (Ozon следует за ценой ВБ).\n" : "")
         +(hot.length? "\nПо этим позициям сейчас "+srNum1(ordHot)+" заказов в день, по плану — "+srNum1(tgtHot)+". Разницу и нужно срезать ценой." : "")},
     {lbl:"ВБ: разогнать", val:dn.length, valColor:dn.length?"var(--warn-txt)":"var(--text-1)",
@@ -10202,7 +10286,7 @@ function exportStockXLSX(){
    «crit»/«warn», которых в стилях нет: «Поднять цену» и «Разогнать» рисовались бесцветными. */
 const SR_VERDICT={
   short:{lbl:"Не хватит и Озону",cls:"critical",tip:"Даже если на ВБ не продавать вообще, запаса не хватит: один Ozon выберет его до выхода партии.\nПоднятие цены на ВБ притормозит и Ozon (он следует за ценой), но одного этого может не хватить — смотрите, можно ли ускорить партию."},
-  up:{lbl:"Поднять цену",cls:"critical",tip:"На ВБ заказов больше 125% цели (порог репрайсера): запаса не хватит до выхода партии в продажу. Репрайсер сам поднимет цену, если план в нём не выше цели; иначе поднимите план или снимите рекламу."},
+  up:{lbl:"Поднять цену",cls:"critical",tip:"На ВБ заказов больше 125% цели (порог репрайсера): запаса не хватит до выхода партии в продажу. Репрайсер сам поднимет цену, если план в нём не выше цели; иначе проверьте план и ценовой коридор."},
   down:{lbl:"Разогнать",cls:"warning",tip:"На ВБ заказов меньше 75% цели (порог репрайсера): к выходу партии останется лишнее. Репрайсер с планом на уровне цели сам опустит цену; рычаги — цена и реклама."},
   hold:{lbl:"Держать",cls:"good",tip:"Заказы на ВБ в пределах 75–125% цели — репрайсер цену держит, менять ничего не нужно."},
   ship:{lbl:"Отгрузить на ВБ",cls:"warning",tip:"На ВБ (склады FBO, в пути и ваши склады FBS — Москва, Нск-1) товара нет или меньше чем на неделю продаж, а на Клину / Евросибе (МП) он есть. Темп ограничен наличием, а не ценой: сначала отгрузка (подсорт), цену не трогать."},
@@ -12705,8 +12789,8 @@ function adHypo(o, par){
   const base="ДРР "+pc(o.drr)+" при цели "+goal+"% — это CPO "+F(o.cpo)+" ₽ против потолка "
     +F(o.max7)+" ₽ (одна и та же величина: потолок = цель × чек "+F(o.aov)+" ₽ × выкуп "+pc(o.bo*100,0)+").";
   if(o.drr<=goal){
-    if(o.coverDays!=null && o.coverDays<AD_MIN_STOCK_DAYS) return {v:"stock", t:"сначала пополнить запас",
-      w:base+" Но запаса на ВБ (FBO + Москва) хватит на "+adFmtD(o.coverDays)+" дн — разгонять нечего, кампания встанет вместе с товаром."};
+    if(o.stockPolicy?.growth) return {v:"stock", t:o.stockPolicy.pause?"проверить паузу":"сохранить текущий объём",
+      w:base+" ВБ: "+adStockLabel(o.stockPolicy,true)+"."};
     /* «МОЖНО ДОБАВЛЯТЬ БЮДЖЕТ» БОЛЬШЕ НЕ СОВЕТУЕМ ВСЛЕПУЮ (продавец 30.10.2026: «там тратится максимум, сколько
        возможно, потому что я стою везде на первых местах в поиске по ключевым запросам»). ДРР в цели ещё не значит,
        что деньги некуда деть: при первых местах больше не потратить. Бюджет поднимать только по XWAY — когда
@@ -12766,6 +12850,7 @@ function adNodeAgg(list){
     fbo+=r.fbo||0; spd+=r.spd||0; });
   const cover=msk+fbo;
   return {spend:sp, ordRub, rev, ownOrd, adOrd, imp, clicks, carts, aov, bo:boW, msk, fbo, cover, spd,
+    stockPolicy:list.length===1?list[0].stockPolicy:null,
     cpc: clicks>0? sp/clicks : 0,
     ctr: imp>0? clicks/imp*100 : 0,
     crClick: clicks>0? adOrd/clicks*100 : 0,
@@ -13061,24 +13146,24 @@ function recRulesWb(addAny, rs){
      ПОСЛЕДНЕЙ выгрузке, нормируем на день и сравниваем с предыдущей выгрузкой. */
   const NOW=adPerfNow();
   const nowDays=(NOW&&NOW.now&&NOW.now.days)||1;
-  const risk=recAlive(ar.filter(r=>r.adSpendNow/(r.adNowDays||1)>=AD_NOW_MIN_DAY && r.coverDays<AD_MIN_STOCK_DAYS))
+  const risk=recAlive(ar.filter(r=>r.adSpendNow/(r.adNowDays||1)>=AD_NOW_MIN_DAY && r.stockPolicy.pause))
     .sort((a,b)=>b.adSpendNow-a.adSpendNow);
   const riskSum=risk.reduce((a,r)=>a+r.adSpendNow,0);
   const riskMonth=riskSum/nowDays*30;
-  const stopped=recAlive(ar.filter(r=>r.coverDays<AD_MIN_STOCK_DAYS
+  const stopped=recAlive(ar.filter(r=>r.stockPolicy.pause
     && r.adSpendPrev/(r.adPrevDays||1)>=AD_NOW_MIN_DAY && r.adSpendNow/(r.adNowDays||1)<AD_NOW_MIN_DAY));
   if(risk.length) add({sev:"crit", key:"adRisk", money:riskMonth,
     title:"Выключить рекламу на товар без запаса на ВБ",
-    why:`За ${recPerTxt(NOW&&NOW.now)} на такие кампании ушло <b class="num">${money(riskSum)} ₽</b> — это <b class="num">${money(riskMonth)} ₽</b> в пересчёте на месяц. Кампаний <b class="num">${risk.length}</b>, запаса на ВБ (FBO + свой московский FBS) по ним хватает меньше чем на ${AD_MIN_STOCK_DAYS} дней. Реклама разгоняет спрос, товар кончается в середине кампании — деньги уходят, карточка проседает в выдаче.`
+    why:`За ${recPerTxt(NOW&&NOW.now)} на такие кампании ушло <b class="num">${money(riskSum)} ₽</b> — это <b class="num">${money(riskMonth)} ₽</b> в пересчёте на месяц. Кампаний <b class="num">${risk.length}</b>, причины указаны по каждому товару. ${AD_STOCK_RULE}`
       +`<br><span class="mut">Считаю по ПОСЛЕДНЕЙ выгрузке рекламы, а не по всему накопленному периоду: выключенная кампания уходит отсюда сразу.</span>`
       +(stopped.length? `<br><b class="num">${stopped.length}</b> ${plural(stopped.length,"кампания","кампании","кампаний")} из этого списка вы уже выключили — их здесь больше нет.` : ""),
     items: risk.slice(0,6).map(r=>({n:money(r.adSpendNow)+" ₽", x:r.name,
-      w:(r.cover>0? adCoverParts(r)+" · "+adFmtD(r.coverDays)+" дн" : "запаса нет ни на FBO, ни в Москве")
+      w:r.stockPolicy.pause
         +" · "+recWasTxt(r)})),
     keys: risk.map(r=>r.sku), n: risk.length, tab:"ads", view:"perf", rank: 2});
   else if(stopped.length) add({sev:"info", key:"adRiskOk",
     title:"Реклама без запаса на ВБ выключена",
-    why:`Кампаний, которые крутятся на товар с запасом на ВБ меньше ${AD_MIN_STOCK_DAYS} дней, сейчас нет. В прошлую выгрузку их было <b class="num">${stopped.length}</b> на <b class="num">${money(stopped.reduce((a,r)=>a+r.adSpendPrev,0))} ₽</b>.`,
+    why:`Среди товаров, для которых проверка запаса требует паузы, сейчас нет кампаний с расходом выше порога. В прошлую выгрузку их было <b class="num">${stopped.length}</b> на <b class="num">${money(stopped.reduce((a,r)=>a+r.adSpendPrev,0))} ₽</b>.`,
     items: stopped.slice(0,4).map(r=>({n:"выключена", x:r.name,
       w:"было "+money(r.adSpendPrev)+" ₽"})),
     keys: stopped.map(r=>r.sku), n: stopped.length, tab:"ads", view:"perf", rank: 9});
@@ -13108,9 +13193,9 @@ function recRulesWb(addAny, rs){
   const idle=recAlive(ar.filter(r=>r.ok && r.adSpendNow/(r.adNowDays||1)<AD_NOW_MIN_DAY)).sort((a,b)=>b.rub-a.rub);
   if(idle.length) add({sev:"info", key:"idle",
     title:"Можно запускать: "+idle.length+" "+plural(idle.length,"кандидат","кандидата","кандидатов")+" без рекламы",
-    why:`Категория A внутри своей склейки, запаса на ВБ (FBO + Москва) хватает минимум на ${AD_MIN_STOCK_DAYS} дней, и весь запас бизнеса доживёт до прихода партии — реклама не встанет посреди кампании и не распродаст товар, которого потом не будет.`,
+    why:`Товары категории A внутри своей склейки прошли проверку наличия для запуска на ВБ. ${AD_STOCK_RULE}`,
     items: idle.slice(0,6).map(r=>({n:money(r.rub)+" ₽", x:(r.sup? r.sup+" · " : "")+r.name,
-      w:adCoverParts(r)+" · "+adFmtD(r.coverDays)+" дн"+(r.bizDays!=null? " · всего запаса "+Math.round(r.bizDays)+" дн, до партии "+r.toBatch+" дн" : "")})),
+      w:adStockLabel(r.stockPolicy,false)})),
     keys: idle.map(r=>r.sku), n: idle.length, tab:"ads", view:"cand", rank: 7});
   // ---- 7. Цена и темп (план продаж в репрайсере — только Wildberries) ----
   /* Вердикт (verdict/ratio/hz/targetOrders) ставит srDecorate — без него оба правила ниже были
@@ -13260,18 +13345,20 @@ function recRulesOz(addAny, rs){
       items: loss.slice(0,6).map(r=>({n:recPc(r.drr), x:artNm(r.sup,r.name),
         w:"безубыточный "+recPc(r.be)+" · склейка "+recPc(r.tagDrr)+" · минус "+money(r.over)+" ₽"})),
       keys: loss.map(r=>r.sup), n: loss.length, tab:"ads", rank: 4});
-    /* НА OZON 10% — МИНИМУМ, А НЕ ПОТОЛОК (продавец 18.09.2026: «задача держать минимум 10% дрр
-       для поддержания соинвеста»). Смысл обратный ВБ-шному. Недобор — это не «деньги на кону»
-       (не расход, который можно вернуть), поэтому в сумму денег не идёт. */
+    const stockRisk=recAlive(oa.filter(r=>r.recentClicks && r.stockPolicy.pause));
+    if(stockRisk.length) add({sev:"warn", key:"ozAdStockRisk",
+      title:"Ozon: проверить паузу по запасу у "+stockRisk.length+" поз.",
+      why:"В последней выгрузке по этим товарам были клики или расход на них. Сверьте статус кампании. "+AD_STOCK_RULE,
+      items:stockRisk.slice(0,6).map(r=>({n:fmt(r.stock)+" шт",x:artNm(r.sup,r.name),w:r.stockPolicy.pause})),
+      keys:stockRisk.map(r=>r.sup),n:stockRisk.length,tab:"ads",rank:4});
     if(L.all.sp>0 && L.all.drr<OZ_DRR_GOAL){
-      const short=L.all.rev*OZ_DRR_GOAL/100-L.all.sp;
-      const lowG=L.groups.filter(g=>g.rev>0 && g.drr<OZ_DRR_GOAL).sort((a,b)=>b.rev-a.rev);
-      add({sev:"warn", key:"ozDrrLow",
-        title:"Ozon: ДРР кабинета "+recPc(L.all.drr)+" — ниже минимума "+OZ_DRR_GOAL+"%",
-        why:`На Ozon ${OZ_DRR_GOAL}% в выкупе — ЦЕЛЬ (продавец 11.11.2026; оплата за заказ — 8% на кабинет, остальное добираем XWAY), а не потолок: ниже — недобор. За ${per} расход <b class="num">${money(L.all.sp)} ₽</b> при выручке в выкупе <b class="num">${money(L.all.rev)} ₽</b>; до минимума не хватает <b class="num">${money(short)} ₽</b> рекламы. Добирать — только на товарах с остатком в ЦФО/ПФО/ЮФО, у которых весь запас доживёт до прихода партии (иначе реклама распродаст то, чего потом не будет), не выше безубыточного ДРР товара и только там, где кампания упирается в бюджет, а не стоит уже на первых местах по ключам (РЕК-27).`,
-        items: lowG.slice(0,6).map(g=>({n:recPc(g.drr), x:"Категория «"+g.key+"» · "+g.n+" "+plural(g.n,"карточка","карточки","карточек"),
-          w:"недобор "+money(g.rev*OZ_DRR_GOAL/100-g.sp)+" ₽"})),
-        tab:"ads", rank: 5});
+      const candidates=ozAdGrowthCandidates(recAlive(oa));
+      if(candidates.length) add({sev:"warn", key:"ozDrrLow",
+        title:"Ozon: ДРР кабинета "+recPc(L.all.drr)+" при цели "+OZ_DRR_GOAL+"%",
+        why:"За "+per+" рекламный расход составил "+money(L.all.sp)+" ₽. Ниже товары с запасом по марже после рекламы, прошедшие проверку наличия. Перед увеличением кликов проверьте остаток по регионам, фактическую оплату за заказ, дневной лимит товара и бюджет кампании. "+AD_STOCK_RULE,
+        items:candidates.slice(0,6).map(r=>({n:recPc(r.drr), x:artNm(r.sup,r.name),
+          w:"маржа "+recPc(r.margin)+" · "+adStockLabel(r.stockPolicy,r.recentClicks)})),
+        keys:candidates.map(r=>r.sup), n:candidates.length, tab:"ads", rank:5});
     }
   }
   // ---- 6. Товары в убытке за вчерашний день ----
@@ -15155,7 +15242,7 @@ function hydrateData(){
   _prodCache=null; _prodContCache=null; _facCache=null; _prodSigCache=null;  // заказы на производство, контейнеры, коды фабрики
   _srMgCache=null;   // маржа ВБ по коду за 7 дней (вердикт «Запаса и темпа»)
   _srNewCache=null;  // новинки: первый заказ по коду (ЗАП-27)
-  _adMskCache=null; _adMskHeld={};  // московский запас для рекламы — за вычетом собранного в паллеты
+  _adSupplyCache={}; _adMskCache=null; _adMskHeld={};  // московский запас для рекламы — за вычетом собранного в паллеты
   _recOutCache=null; _outSkuCache=null;   // списки товаров «На вывод» — производные каталога
   _ozCostCache=null; _ozFinCache=null; _ozCalc=null;    // финансы Озона считаются из каталога и тарифа (calc/ozon-fin.js)
   _ozAdMapCache=null;                     // склейки Озона тянутся из каталога ВБ по коду 1С
