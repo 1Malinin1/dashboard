@@ -36,6 +36,7 @@ async function dump(){
     await p.waitForFunction(()=>typeof FINANCE_CACHE!=='undefined'&&FINANCE_CACHE.length>0&&typeof srRows==='function'&&OZDATA,null,{timeout:120000});
     await p.waitForTimeout(1500);
     const d=await p.evaluate(()=>({
+      assortment:RD.prodOrders?.assortment?.codes||null,
       rows:srExtend(srDecorate(srRows())).map(r=>({sup:r.sup,name:r.name,hz:r.hz,hzSrc:r.hzSrc,stockOz:r.stockOz,stockWb:r.stockWb,
         wbShip:r.wbShip,whQty:r.whQty,whShared:r.whShared,spdWb:r.spdWb,ordWb:r.ordWb,ordOz:r.ordOz,spdOz:r.spdOz,
         targetOrders:r.targetOrders,wbAvail:r.wbAvail,ozTake:r.ozTake,boWb:r.boWb,planRep:r.planRep,planNote:r.planNote||'',isNew:!!r.isNew,isNewOz:!!r.isNewOz,tgtSrc:r.tgtSrc||'',
@@ -54,6 +55,7 @@ async function dump(){
 
 (async()=>{
   const D=await dump();
+  const assortment=D.assortment ? new Set(D.assortment) : null;
   const hist=(D.bo&&D.bo.history)||[], lastBo=hist[hist.length-1]||{}, boAll=lastBo.all||0.8, boBy=lastBo.bySku||{};
   const by={}; D.rows.forEach(r=>by[r.sup]=r);
   const wb=XLSX.readFile(src); const sh=wb.Sheets[wb.SheetNames[0]];
@@ -75,6 +77,7 @@ async function dump(){
   const res=[];
   for(let i=1;i<A.length;i++){ const row=A[i]; if(row[iOff]==='') continue;
     const sup=''+row[iOff], r=by[sup], xr=i+1;
+    if(assortment && !assortment.has(sup)){ skippedForeign++; continue; }
     /* ТОЛЬКО ВАШИ ТОВАРЫ (продавец 10.11.2026: «заполнить только 1 поле и только по моим товарам»). Выгрузка Ozon — весь общий
        кабинет (10.11: 21 781 строка, наших ~200): строку, которой нет в нашем каталоге Ozon, НЕ трогаем вовсе. */
     if(MP==='ozon' && !ozSet.has(sup)){ skippedForeign++; continue; }
