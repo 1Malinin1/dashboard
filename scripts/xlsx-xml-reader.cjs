@@ -42,8 +42,11 @@ function colToIndex(ref) {
 
 function openWorkbook(xlsxPath) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'xlsxread-'));
-  // requires `unzip` on PATH (обычно есть в любом linux-контейнере)
-  execFileSync('unzip', ['-o', '-q', xlsxPath, '-d', tmp], { stdio: ['ignore', 'ignore', 'ignore'] });
+  if (process.platform === 'win32') {
+    execFileSync('tar.exe', ['-xf', xlsxPath, '-C', tmp], { stdio: 'pipe' });
+  } else {
+    execFileSync('unzip', ['-o', '-q', xlsxPath, '-d', tmp], { stdio: 'pipe' });
+  }
 
   const wbxml = fs.readFileSync(path.join(tmp, 'xl', 'workbook.xml'), 'utf8');
   const nameToRid = {};

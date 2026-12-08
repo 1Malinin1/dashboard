@@ -114,7 +114,8 @@
         const c = (typeof v === 'object') ? v.cost : v;
         if (c == null || costNow[s] != null) return;
         costNow[s] = c;
-        if (v.from && !costHist[s]) costHist[s] = [{ from: v.from, cost: c }];
+        if (Array.isArray(v.costHistory) && v.costHistory.length) costHist[s] = v.costHistory;
+        else if (v.from && !costHist[s]) costHist[s] = [{ from: v.from, cost: c }];
       });
     function costAt(sup, date) {
       const h = costHist[sup];

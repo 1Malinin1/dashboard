@@ -120,7 +120,7 @@ for(let i=hr+1;i<rows.length;i++){
     pending:null,
     costPrice: cost,
     // При переносе подтверждённой цены сохраняем дату начала её действия.
-    ...(cost!=null? {costHistory:[{from:costFrom,cost}]} : {})
+    ...(cost!=null? {costHistory:RD.meta?.costBySup?.[sup]?.costHistory || [{from:costFrom,cost}]} : {})
   };
   if(bySup[sup]) sameSup.push(sku+' → 1С '+sup+' (уже у '+bySup[sup].map(x=>x.sku).join(', ')+')');
   add.push(c);
