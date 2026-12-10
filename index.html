@@ -11508,7 +11508,10 @@ function profitCoverage(mp,ds){
   return missing.length?"оценка без XWAY за "+(missing.length===1?adDM(missing[0]):recRangesTxt(missing)):"";
 }
 function orderReconciliation(ds){
-  const day="2026-12-08", series=RD?.ozon?.orderSeries, i=series?.dates.indexOf(day);
+  return ["2026-12-08","2026-12-09"].filter(d=>ds.includes(d)).map(day=>orderReconciliationDay(ds,day)).join("");
+}
+function orderReconciliationDay(ds,day){
+  const series=RD?.ozon?.orderSeries, i=series?.dates.indexOf(day);
   if(!ds.includes(day)||i==null||i<0) return "";
   const rows=(RD.ozon.funnel||[]).filter(r=>r.date===day);
   if(!rows.length) return "";
