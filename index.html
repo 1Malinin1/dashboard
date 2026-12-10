@@ -1573,6 +1573,13 @@
     .kpi.hero .val{font-size:27px}
   }
 .nw{white-space:nowrap}
+ .report-coverage {background:var(--card);border:1px solid var(--grid);border-radius:12px;padding:14px 18px;margin:12px 0;color:var(--text-1);overflow-x:auto}
+.report-coverage h3 {margin:0 0 10px;font-size:16px}
+.report-coverage table {width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.report-coverage th,.report-coverage td {text-align:left;padding:7px 12px 7px 0;vertical-align:top}
+.report-coverage th {color:var(--muted);font-size:12px;border-bottom:1px solid var(--grid)}
+.report-coverage small {display:block;color:var(--warn-txt)}
+.report-coverage p {margin:8px 0 0}
 </style>
 </head>
 <body>
@@ -1946,6 +1953,7 @@
 
   <section id="tab-ads" class="tab-panel" hidden>
     <div class="freshness" id="adFreshness"></div>
+    <div id="adCoverage" class="report-coverage" hidden></div>
     <div class="kpis4" id="adKpis"></div>
     <div class="toolbar">
       <input type="search" id="adSearch" placeholder="Поиск: артикул, код 1С или название…">
@@ -2050,7 +2058,7 @@
 
   <section id="tab-finance" class="tab-panel" hidden>
     <div class="freshness" id="finFreshness"></div>
-    <div class="freshness" id="adFreshness" style="margin-top:6px"></div>
+    
 
     <div class="toolbar">
       <!-- кнопки строит mpPeriodPick → renderPeriodSeg по факту загруженного — как на «Главной» -->
@@ -2058,6 +2066,7 @@
         <button data-n="0" aria-pressed="true">Весь период</button>
       </div>
     </div>
+    <div id="finCoverage" class="report-coverage" hidden></div>
     <div class="kpis4" id="finKpis"></div>
     <div class="outsplit" id="finOutSplit" hidden></div>
     <div class="howto" id="finEstNote" hidden></div>
@@ -5371,6 +5380,7 @@ function renderDynamicsTab(){
     +catRows.slice(0,10).map(([c,v])=>trS(esc(c),fmt(v)+" шт · "+(periodTotal?Math.round(v/periodTotal*100):0)+"%")).join("")
     +(catRows.length>10? trS("…ещё категорий",catRows.length-10):"")
     +(catRows.length? `<div class="t-row" style="${sepS}"><span class="k">Всего категорий с заказами</span><span class="v">${catRows.length}</span></div>`:"");
+  if(_appliedMp==="ozon") document.getElementById("dynFreshness").insertAdjacentHTML("beforeend",orderReconciliation(isoDates));
   const dynKpiCards=[
     {lbl:"Заказов за период",val:fmt(periodTotal),delta:hasPrev?delta(periodTotal,prevTotal,true):"",hero:true,
       tip:qtyTip||undefined,
@@ -6358,6 +6368,7 @@ function renderPeriodSeg(segId,curN,daysAvail,months,curMonth){
   const seg=document.getElementById(segId); if(!seg) return curN;
   const ms=months||[];
   const opts=periodOptions(daysAvail,ms.length>0);
+  if(["homePeriodSeg","finPeriodSeg"].includes(segId)) opts.unshift(...[{n:1,lbl:"1 день"},{n:2,lbl:"2 дня"}].filter(o=>o.n<=daysAvail));
   const validMonth = curMonth && ms.some(m=>m.key===curMonth) ? curMonth : null;
   // если выбранного варианта больше нет (данных стало меньше) — берём «Весь период»
   let n = opts.some(o=>o.n===curN)? curN : 0;
@@ -8314,6 +8325,11 @@ function renderAdsTab(){
      пока про ЦЕПОЧКУ ДРР по факту выгрузки. Смешать их в одной функции — сломать ВБ,
      чьи цифры продавец сверяет с кабинетом XWAY. */
   const mp=_appliedMp||"wb";           // площадку ставит switchTab/applyMpData
+  const selected=mp==="all"?null:adPeriodCtx(mp).A;
+  const from=selected?.reqFrom||selected?.from, to=selected?.reqTo||selected?.to;
+  const ds=[];
+  if(from && to) for(let d=from;d<=to;d=addDays(d,1)) ds.push(d);
+  renderReportCoverage("adCoverage",mp==="all"?[]:[mp],ds);
   if(mp==="ozon"){ renderAdsOzon(); return; }
   adCtlShow({adGroupSel:true, adViewSeg:true, adDateRange:true, adExportBtn:true, adSearch:true});   // вернуть ВБ-шные органы управления
   if(mp==="all"){
@@ -8407,16 +8423,16 @@ function renderAdsTab(){
       const cur = adGroup? (adGroupDrr(adGroup)||{spend:0,rev:0,drr:0}) : L.all;
       const bo=adBuyout();
       return {lbl:"ДРР в выкупе"+(adGroup? " — "+adGroup : " — весь кабинет")+" (цель ≤"+AD_DRR_GOAL+"%)",
-        val: cur.spend>0? adDrrTxt(cur.drr) : "нет рекламы",
+        val: !spendCoverage("wb",ds).known?"нет данных":cur.spend>0? adDrrTxt(cur.drr) : "нет рекламы",
         valColor: cur.spend<=0? "var(--muted)"
           : (cur.drr<=AD_DRR_GREAT? "var(--good-txt)" : (cur.drr<=AD_DRR_GOAL? "var(--warn-txt)" : "var(--crit-txt)")),
         tip:`<div class="t-hd">Как считается</div>`
-          +tr2("Расход",fmt(Math.round(cur.spend))+" ₽")
+          +tr2("Расход",spendCoverage("wb",ds).known?fmt(Math.round(cur.spend))+" ₽":"нет данных")
           +tr2("Выручка в выкупе",fmt(Math.round(cur.rev))+" ₽")
           +tr2("ДРР в выкупе",cur.spend>0? adDrrTxt(cur.drr):"—")
           +tr2("ДРР в заказах (кабинет XWAY)",cur.rev>0? (cur.spend/(cur.rev/bo)*100).toFixed(1).replace(".",",")+"%":"—")
           +`<div class="t-hd">Весь кабинет</div>`
-          +tr2("Расход",fmt(Math.round(L.all.spend))+" ₽")
+          +tr2("Расход",spendCoverage("wb",ds).known?fmt(Math.round(L.all.spend))+" ₽":"нет данных")
           +tr2("ДРР в выкупе",L.all.spend>0? adDrrTxt(L.all.drr):"—")
           +`<div class="t-hd">Кандидаты</div>`
           +tr2("Их выручка",fmt(Math.round(candRub))+" ₽")
@@ -8425,7 +8441,7 @@ function renderAdsTab(){
     /* KPI про ДЕНЬГИ, а не про счёт позиций: главное, что видно из этой таблицы, —
        сколько рекламы крутится на товар, которого на ВБ почти не осталось. Число
        отсеянных ушло в подсказку. */
-    {lbl:"Реклама без запаса на ВБ, ₽", val:fmt(Math.round(riskSpend)),
+    {lbl:"Реклама без запаса на ВБ, ₽", val:spendCoverage("wb",ds).known?fmt(Math.round(riskSpend)):"нет данных",
      valColor:riskSpend?"var(--crit-txt)":"var(--text-1)",
      tip:`<div class="t-hd">Деньги идут в товар, которого не хватит</div>`
        +tr2("Кампаний",risk.length)
@@ -8825,7 +8841,7 @@ function renderAdsOzon(){
   const FSper=FS? adRangeTxt(FS.from,FS.to) : "";
   fresh.innerHTML=`<span class="dot"></span>Ozon · период ${per} (${adDaysTxt(nA)})`
     +(cmp? ` · сравнение с ${adRangeTxt(B.from,B.to)} (${adDaysTxt(nB)})` : "")
-    +` · расход = <b>выгрузка XWAY</b> по ${L.all.ads} ${plural(L.all.ads,"товару","товарам","товарам")}`
+    +` · XWAY: ${coveredMoney(spendCoverage("ozon",A.dates))}`
     +(FS? ` + <b>оплата за заказ по отчёту Ozon</b> (${FSper}, кабинетное продвижение — его XWAY не видит)` : "")
     +(L.all.spR>0? ` + <b>ставка ${rateTxt}</b> из юнит-экономики${FS? " в дни до "+fmtDateLong(OZ_FEE_REPORT_ONLY_FROM)+" без отчёта Ozon" : " по остальным (другой канал продвижения, он есть у всех)"}` : "")
     +ozFeeMissTxt(feeMiss)
@@ -8833,9 +8849,9 @@ function renderAdsOzon(){
   const drrOrd = L.all.ord>0? L.all.sp/L.all.ord*100 : 0;
   const kB=(a,b,dir,f)=> !cmp? "" : `<div class="kpi-b">B: ${b==null? "нет данных" : f(b)+" · "+adDltHtml(adDeltaPct(a,b,nA,nB),dir)}</div>`;
   kp.innerHTML=[
-    {lbl:"Расход на рекламу, ₽", val:fmt(Math.round(L.all.sp)), delta:kB(L.all.sp, LB&&LB.all.sp, 0, v=>fmt(Math.round(v))),
+    {lbl:"Расход на рекламу, ₽", val:coverageMoney(L.all.sp)+(spendCoverage("ozon",A.dates).missing.length?" по учтённым расходам":""), delta:kB(L.all.sp, LB&&LB.all.sp, 0, v=>fmt(Math.round(v))),
      tip:`<div class="t-hd">Из чего сложен расход</div>`
-       +tr2("Выгрузка XWAY ("+L.all.ads+" тов.)",fmt(Math.round(L.all.spF))+" ₽")
+       +tr2("Выгрузка XWAY",coveredMoney(spendCoverage("ozon",A.dates)))
        +(FS? tr2("Оплата за заказ, отчёт Ozon",fmt(Math.round(L.all.spO))+" ₽") : "")
        +(L.all.spR>0||(!FS&&rateTxt)? tr2("Ставка "+rateTxt+(FS? " (дни без отчёта до "+fmtDateLong(OZ_FEE_REPORT_ONLY_FROM)+")" : " (остальные)"),fmt(Math.round(L.all.spR))+" ₽") : "")
        +(feeMiss.length? tr2("Оплата за заказ за "+feeMiss.length+" дн. без отчёта","не учтена") : "")
@@ -9160,7 +9176,7 @@ function adPeriodUi(mp){
   const C=adPeriodCtx(mp), A=C.A, B=C.B, on=!!(C.cmpAllowed&&B);
   const defTxt = mp==="ozon"||C.A&&!C.A.cand? "все дни выгрузок рекламы" : "последние "+AD_DEF_DAYS+" дней";
   rb.classList.toggle("active", !!(A&&!A.isDef));
-  lbl.innerHTML=(on? '<span class="ad-ab">A</span> ' : "")+esc(A&&A.from? drpRangeText(A.from,A.to) : "Период");
+  lbl.innerHTML=(on? '<span class="ad-ab">A</span> ' : "")+esc(A?.reqFrom?drpRangeText(A.reqFrom,A.reqTo):A?.from?drpRangeText(A.from,A.to):"Период");
   rb.title="Период A"+(A&&A.isDef? " — по умолчанию: "+defTxt : " — выбран вручную")+". Дни без данных в календаре заштрихованы";
   /* ВБ «Кандидаты/По склейкам»: сравнение периодов считается в «Отдаче» (расход и выручка кампаний). Кнопку не прячем —
      вид по умолчанию «Кандидаты», и сравнения на ВБ было бы не найти; клик переключает на «Отдачу» и открывает период B. */
@@ -9238,18 +9254,18 @@ function adWbPickerOpts(which){
     // отбор считается по ряду заказов: за его краями дней нет вовсе (раньше они красились как «выгрузки нет»)
     if(!perf && (d<dates[0] || d>dates[dates.length-1])) return {cls:"none", disabled:true, title:fmtDateLong(d)+": заказов Wildberries за этот день ещё нет — последние за "+fmtDateLong(dates[dates.length-1])};
     if(!perf && !dset.has(d)) return {cls:"none", title:fmtDateLong(d)+": заказов Wildberries за этот день нет — в счёт не идёт"};
-    if(perf && def && (d<def.from || d>def.to) && !(p&&p.spendOnly)) return {cls:"none", disabled:true, title:fmtDateLong(d)+": выгрузок рекламы Wildberries нет — есть за "+adRangeTxt(def.from,def.to)};
+    if(perf && def && (d<def.from || d>dates.at(-1)) && !(p&&p.spendOnly)) return {cls:"none", disabled:true, title:fmtDateLong(d)+": выгрузок рекламы Wildberries нет — есть за "+adRangeTxt(def.from,def.to)};
     if(p&&p.spendOnly) return {cls:"none", disabled:perf, title:`${fmtDateLong(d)}: выгрузка ${adDM(p.from)}–${adDM(p.to)} «только расход» — реклама фактически не крутилась, в ДРР не идёт`};
     if(p) return {cls:p.from===p.to? "full" : "partial", title:fmtDateLong(d)+": выгрузка XWAY "+(p.from===p.to? "за этот день"
       : `${adDM(p.from)}–${adDM(p.to)} одним файлом — если период режет её, цифры берутся пропорционально дням`)};
-    if(perf) return {cls:"none", disabled:true, title:fmtDateLong(d)+": выгрузки рекламы нет"};
+    if(perf) return {cls:"none", disabled:!dset.has(d), title:fmtDateLong(d)+": выгрузки рекламы нет"};
     return {cls:"low", title:fmtDateLong(d)+": заказы есть, выгрузки рекламы нет — колонка «Реклама ₽» за этот день пустая"}; };
-  const lo= perf? def.from : dates[0], hi= perf? def.to : dates[dates.length-1];
+  const lo=perf?def.from:dates[0], hi=perf && def.to>dates.at(-1)?def.to:dates.at(-1);
   const so=parts.filter(p=>p.spendOnly);
   const note=`Выгрузки рекламы Wildberries: <b>${def? esc(adRangeTxt(def.from,def.to)) : "нет"}</b>`
     +(so.length? ` (${so.map(p=>adDM(p.from)+"–"+adDM(p.to)).join(", ")} — «только расход»: реклама не крутилась, в ДРР не идёт)` : "")+".";
   const legend=[{cls:"full",label:"выгрузка за день"},{cls:"partial",label:"выгрузка за несколько дней одним файлом"},
-    perf? {cls:"none",label:"выгрузки нет — выбрать нельзя"} : {cls:"low",label:"выгрузки рекламы нет"}]
+    perf? {cls:"none",label:"выгрузки нет"} : {cls:"low",label:"выгрузки рекламы нет"}]
     .concat(perf? [] : [{cls:"none",label:"заказов нет"}]);
   const C=adPeriodCtx("wb");
   if(which==="B") return adPickerB(C,lo,hi,act,"wb",dayInfo,legend,note);
@@ -10375,7 +10391,7 @@ function renderHomeOzon(){
     ["Логистика",T.logistics],["Возвраты",T.returns],["Платное размещение",T.placement]]
     .filter(x=>x[1]>0);
   document.getElementById("homeKpis").innerHTML=[
-    {lbl:"Прибыль за период (оценка)",val:rub(now.profit),hero:true,
+    {lbl:["Прибыль за период (оценка)",profitCoverage("ozon",dates)].filter(Boolean).join(" · "),val:rub(now.profit),hero:true,
      valColor:now.profit>=0?"var(--good-txt)":"var(--crit-txt)",
      delta:dlt(now.profit,prev&&prev.profit),
      tip:`<div class="t-hd">Прибыль Ozon — как считается</div>`
@@ -10397,7 +10413,7 @@ function renderHomeOzon(){
          : feeParts.map(([k,v])=>tr(k,String(v).replace(".",",")+"% · "+rub(now.revenue*v/100))).join(""))
        +tr("Реклама (по факту и ставке)",rub(now.ad))
        +`<div class="t-row" style="${sep}"><span class="k">Итого</span><span class="v">${rub(now.mpFee)}</span></div>`},
-    {lbl:"Реклама, ₽",val:rub(now.ad),
+    {lbl:profitCoverage("ozon",dates)?"Учтённая реклама, ₽":"Реклама, ₽",val:rub(now.ad),
      tip:`<div class="t-hd">Реклама Ozon</div>`
        +(adParts.x>0.5? tr("Выгрузка XWAY (кампании)",rub(adParts.x)) : "")
        +(adParts.f>0.5? tr("Оплата за заказ, отчёт Ozon",rub(adParts.f)) : "")
@@ -10619,7 +10635,7 @@ function renderHomeAll(){
   const tr=(k,v)=>`<div class="t-row"><span class="k">${k}</span>${v!=null?`<span class="v">${v}</span>`:""}</div>`;
   const sep=`border-top:1px solid var(--grid);margin-top:5px;padding-top:6px`;
   document.getElementById("homeKpis").innerHTML=[
-    {lbl:"Прибыль за период",val:rub(profit),hero:true,
+    {lbl:["Прибыль за период",...new Set([profitCoverage("wb",wSel),profitCoverage("ozon",oSel)])].filter(Boolean).join(" · "),val:rub(profit),hero:true,
      valColor:profit>=0?"var(--good-txt)":"var(--crit-txt)",
      tip:`<div class="t-hd">Прибыль — обе площадки</div>`
        +tr("Wildberries",rub(wProfit))+tr("Ozon",rub(o.profit))
@@ -10633,7 +10649,7 @@ function renderHomeAll(){
        +tr("Удержания Wildberries",rub(w.revenue-w.net))
        +tr("Забирает Ozon (тариф ИУ)",rub(o.mpFee))
        +`<div class="t-row" style="${sep}"><span class="k">= Всего</span><span class="v">${rub(hold)}</span></div>`},
-    {lbl:"Реклама, ₽",val:rub(ads),
+    {lbl:profitCoverage("wb",wSel)||profitCoverage("ozon",oSel)?"Учтённая реклама, ₽":"Реклама, ₽",val:rub(ads),
      tip:`<div class="t-hd">Реклама</div>`+tr("Wildberries (факт из выгрузок)",rub(wa.total))
        +tr("Ozon (входит в удержания)",rub(o.ad))
        +`<div class="t-row" style="${sep};opacity:.75"><span class="k">Реклама Ozon уже входит в «Забирают площадки»</span></div>`},
@@ -10782,13 +10798,13 @@ function renderHomeTab(){
     Object.entries(catQty).sort((a,b)=>b[1]-a[1]).map(([c,n])=>tr(esc(c),fmt(n)+" шт · "+(netQty?Math.round(n/netQty*100):0)+"%")).join("");
 
   document.getElementById("homeKpis").innerHTML=[
-    {lbl:hasAds?"Прибыль за период (после рекламы)":"Валовая прибыль за период",val:rub(profit),
+    {lbl:[hasAds?"Прибыль за период (после рекламы)":"Валовая прибыль за период",profitCoverage("wb",dates)].filter(Boolean).join(" · "),val:rub(profit),
       delta:prev?delta(profit,prevProfit,true):"",hero:true,tip:profitTip,
       valColor:profit>=0?"var(--good-txt)":"var(--crit-txt)",
       spark:profitSeries.length>1? spark(profitSeries,cssv(profit>=0?"--s2":"--crit")):""},
     {lbl:"Выручка, ₽",val:rub(now.revenue),delta:prev?delta(now.revenue,prev.revenue,true):"",tip:revTip},
     {lbl:"Расходы и удержания WB, ₽",val:rub(wbHold),delta:prev?delta(wbHold,prev.revenue-prev.net,false):"",tip:expTip},
-    {lbl:"Реклама, ₽",val:hasAds?rub(ad.total):"—",
+    {lbl:profitCoverage("wb",dates)?"Учтённая реклама, ₽":"Реклама, ₽",val:hasAds?rub(ad.total):(profitCoverage("wb",dates)?"нет данных":"—"),
       delta:hasAds?`<div class="delta" style="background:var(--surface-2);color:var(--text-2)">ДРР ${pct(drr)}</div>`:`<div class="delta" style="background:var(--surface-2);color:var(--muted)">нет отчёта</div>`,tip:adTip},
     {lbl:"Маржинальность",val:now.revenue? pct(profit/now.revenue) : "—",tip:marginTip},
     {lbl:"Продано, шт (нетто)",val:fmt(netQty),tip:soldTip},
@@ -11463,6 +11479,75 @@ function renderFinLogByCat(now,sp){
           +(factAll.length? " Факт есть за "+fmtDate(factAll[0])+" – "+fmtDate(factAll[factAll.length-1])+": выберите этот месяц или «Весь период»." : "")}</td></tr></tbody>`;
 }
 let finMonth=null;     // выбранный закрытый (или идущий) месяц на «Финансах» — как homeMonth на «Главной»
+// Покрытие расходов берём из границ фактических выгрузок, независимо от заказов и платы за заказ.
+const coverageMoney=v=>v.toLocaleString("ru-RU",{minimumFractionDigits:2,maximumFractionDigits:2})+" ₽";
+function spendCoverage(mp, dates){
+  const parts=(mp==="ozon"? RD?.ozon?.meta?.adSpend:RD?.adPerf)?.parts||[];
+  const missing=dates.filter(d=>!parts.some(p=>p.from<=d && d<=p.to));
+  let cents=0, partial=false;
+  for(const p of parts){
+    const hits=dates.filter(d=>p.from<=d && d<=p.to).length;
+    if(!hits) continue;
+    if(hits!==adNDays(p.from,p.to)){partial=true;continue;}
+    const entries=Object.values((mp==="ozon"?p.bySup:p.bySku)||{});
+    for(const entry of entries) cents+=Math.round((mp==="ozon"?entry:entry.spend||0)*100);
+  }
+  return {missing,known:dates.length-missing.length,cents,partial};
+}
+function coveredMoney(c){
+  const sum=c.partial?"период пересекает часть многодневной выгрузки":coverageMoney(c.cents/100);
+  if(!c.missing.length) return sum;
+  const gap="нет данных за "+(c.missing.length===1?adDM(c.missing[0]):recRangesTxt(c.missing));
+  return c.known?sum+" по выгрузкам · "+gap:gap;
+}
+function profitCoverage(mp,ds){
+  // До появления первого блока площадка могла использовать другую систему учёта.
+  const parts=(mp==="ozon"?RD?.ozon?.meta?.adSpend:RD?.adPerf)?.parts||[];
+  const first=parts.map(p=>p.from).sort()[0];
+  const missing=ds.filter(d=>first && d>=first && !parts.some(p=>p.from<=d&&d<=p.to));
+  return missing.length?"оценка без XWAY за "+(missing.length===1?adDM(missing[0]):recRangesTxt(missing)):"";
+}
+function orderReconciliation(ds){
+  const day="2026-12-08", series=RD?.ozon?.orderSeries, i=series?.dates.indexOf(day);
+  if(!ds.includes(day)||i==null||i<0) return "";
+  const rows=(RD.ozon.funnel||[]).filter(r=>r.date===day);
+  if(!rows.length) return "";
+  const orders=Object.values(series.byArt).reduce((s,a)=>s+(a[i]||0),0);
+  const funnel=rows.reduce((s,r)=>s+r.ordersQty,0);
+  return orders===funnel?"":`<p>Ozon · ${adDM(day)} · Заказы — <b>${orders} шт.</b> Воронка — <b>${funnel} шт.</b> Расхождение ${Math.abs(orders-funnel)} шт., причина не подтверждена.</p>`;
+}
+function renderReportCoverage(id,markets,ds){
+  const box=document.getElementById(id);
+  const dates=[...new Set(ds)].sort();
+  box.hidden=!dates.length||!markets.length;
+  if(box.hidden){box.innerHTML="";return;}
+  const finance=id==="finCoverage";
+  const range=dates.length===1?adDM(dates[0]):adDM(dates[0])+"–"+adDM(dates.at(-1));
+  const rows=markets.map(mp=>{
+    const oz=mp==="ozon", c=spendCoverage(mp,dates);
+    let fee="—";
+    if(oz){
+      const by=RD?.ozon?.meta?.orderFee?.byDate||{};
+      const available=dates.filter(d=>Object.hasOwn(by,d));
+      const total=available.reduce((s,d)=>s+Object.values(by[d]).reduce((a,v)=>a+Math.round(v*100),0),0);
+      fee=available.length?coverageMoney(total/100):"нет данных";
+      if(available.length&&available.length<dates.length) fee+=" по загруженным датам";
+    }
+    const note=finance?(profitCoverage(mp,dates)||"оценка прибыли"):"";
+    let profit=null;
+    if(finance){
+      if(oz){const agg=ozFinAggregate(dates);profit=agg.profit+(agg.out?.profit||0);}
+      else profit=recWithMp("wb",()=>{
+        const agg=finAggregate(dates), ad=adAggregate(dates);
+        return agg.net-agg.cogs+(agg.out?.net||0)-(agg.out?.cogs||0)-ad.total-ad.outTotal;
+      });
+    }
+    return `<tr><td><b>${oz?"Ozon":"ВБ"}</b></td><td>${coveredMoney(c)}</td><td>${fee}</td>${finance?`<td>${coverageMoney(profit)}<small>${note}</small></td>`:""}</tr>`;
+  }).join("");
+  box.innerHTML=`<h3>${finance?"Финансы":"Реклама"} · ${range}</h3><table><thead><tr><th>Площадка</th><th>XWAY · свои SKU</th><th>Оплата за заказ Ozon</th>${finance?"<th>Прибыль · все свои SKU</th>":""}</tr></thead><tbody>${rows}</tbody></table>`+(markets.includes("ozon")?orderReconciliation(dates):"");
+  if(markets.includes("ozon") && dates.includes("2026-12-08"))
+    box.insertAdjacentHTML("beforeend","<p>08.12 · Уценённый SKU Ozon 6449569984 · расход отдельно не подтверждён.</p>");
+}
 function renderFinanceTab(){
   renderFinanceHistoryInfo();
   const noteEl=document.getElementById("finEstNote");
@@ -11480,6 +11565,7 @@ function renderFinanceTab(){
   const P=mpPeriodPick("wb","finPeriodSeg",finPeriodN,finMonth);
   finPeriodN=P.n;
   const dates=P.dates, prevDates=P.prevDates;
+  renderReportCoverage("finCoverage",["wb","ozon"],dates);
   const now=finAggregate(dates,cat,q);
   const prev=prevDates.length? finAggregate(prevDates,cat,q) : null;
   const series=finSeriesByDate(dates,cat,q);
@@ -12296,6 +12382,10 @@ function renderProductPeriods(){
     funCard.hidden=false;
     document.getElementById("prodFunnelTitle").textContent=`Воронка: ${title}`;
     document.getElementById("prodFunnelCap").textContent=`Период A · ${fmt(A.days)} дн.${A.skus>1?` · ${A.skus} товаров`:""}. Ширина полосы — доля от показов. «${_appliedMp==="ozon"?"Доставлено":"Выкуп"}» дозревает: свежие заказы ещё в пути.`;
+    if(_appliedMp==="ozon"){
+      const a=document.getElementById("prodAFrom").value, b=document.getElementById("prodATo").value;
+      document.getElementById("prodFunnelCap").insertAdjacentHTML("beforeend",orderReconciliation(ozDatesAll().filter(d=>d>=a&&d<=b)));
+    }
     renderFunnelDiag(A,B);
     renderFunnelVis(A,B);
   } else { funCard.hidden=true; }
