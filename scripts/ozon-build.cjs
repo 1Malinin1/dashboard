@@ -304,7 +304,9 @@ RD.ozon={
     // дням и товарам — его кладёт ozon-order-fee.cjs. В покрытые дни он ЗАМЕНЯЕТ модельную
     // ставку из unitReports; потерять — значит молча вернуть модель (на 01–14.10.2026 она
     // давала 780 тыс. ₽ против 512 тыс. ₽ факта — прибыль занижена на 268 тыс. ₽).
-    orderFee: prevMeta.orderFee || null }
+    orderFee: prevMeta.orderFee || null,
+    ...(prevMeta.ue ? {ue:prevMeta.ue} : {}),
+    ...(prevMeta.realizationLag ? {realizationLag:prevMeta.realizationLag} : {}) }
 };
 if(!RD.ozon.meta.terms) console.log('  ВНИМАНИЕ: тарифа ИУ нет в снимке — прибыль Озона считаться не будет.'
   +' Запустите: node scripts/ozon-finance.cjs');

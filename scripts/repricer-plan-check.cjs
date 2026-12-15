@@ -59,7 +59,9 @@ const iW=fw[0].findIndex(h=>/OrdersPlanQty/.test(h)), iS=fw[0].findIndex(h=>/Sup
 const iO=fo[0].findIndex(h=>/OrdersPlanQty/.test(h)), iOf=fo[0].findIndex(h=>/OfferId/.test(h));
 const out={wbRows:0,wbBad:[],ozRows:0,ozBad:[],inBad:[],gaps:[],one:[]};
 fw.slice(1).forEach(row=>{const s=String(row[iS]);if(!s||!inScope(s))return;out.wbRows++;const r=by[s];const p=planWb(r);if(p.J!==row[iW])out.wbBad.push(s+': файл '+row[iW]+', проверка '+p.J+(p.why?' ('+p.why+')':' (до окр. '+(Math.round(p.raw*100)/100)+')'));
-  if(!r&&((wbStock[s]||0)>0||(((RD.warehouse.bySup||{})[s]||{}).qty||0)>0))out.gaps.push('ВБ '+s+': в файле «нет данных», а товар есть (ВБ '+(wbStock[s]||0)+', свой склад '+((((RD.warehouse.bySup||{})[s]||{}).qty)||0)+')');
+  // Розничный Евросиб не является источником пополнения ВБ.
+  const left=(RD.warehouse.bySup?.[s]?.qty||0)-own(s).retail;
+  if(!r&&((wbStock[s]||0)>0||left>0))out.gaps.push('ВБ '+s+': в файле «нет данных», а товар есть (ВБ '+(wbStock[s]||0)+', свой склад без розницы '+left+')');
   if(row[iW]===1&&r){const stock=r.stockWb+r.wbTr+r.whQty;out.one.push(s+' ВБ: товара для ВБ '+stock+' шт, заказов '+(Math.round(r.ordWb*10)/10)+'/дн');}});
 const ourOz=new Set(((RD.ozon||{}).catalog||[]).map(c=>''+c.sku));
 fo.slice(1).forEach(row=>{const s=String(row[iOf]);if(!inScope(s)||!ourOz.has(s)||row[iO]==='')return;out.ozRows++;const r=by[s];const p=planOz(r,ozBo[s]||boL.all||0.8);if(p.J!==row[iO])out.ozBad.push(s+': файл '+row[iO]+', проверка '+p.J+(p.why?' ('+p.why+')':' (до окр. '+(Math.round(p.raw*100)/100)+')'));});
@@ -73,7 +75,12 @@ D.rows.forEach(r=>{const s=r.sup;const e=[];
   const bs=bat(s).map(x=>x.t+':'+x.q).sort().join(','), ss=(r.supplies||[]).filter(x=>x.t>0).map(x=>x.t+':'+x.q).sort().join(',');if(bs!==ss)e.push('партии сайт ['+ss+'] ≠ файл заказов ['+bs+']');
   if(e.length)out.inBad.push(s+': '+e.join('; '));});
 // наши коды Ozon с товаром, которых нет в файле Ozon
-const inOz=new Set(fo.slice(1).map(r=>String(r[iOf])));((RD.ozon||{}).catalog||[]).forEach(c=>{const s=''+c.sku;if(!inScope(s))return;const r=by[s];if(((c.ozStock||0)+(c.ozTransit||0))>0&&!inOz.has(s))out.gaps.push('Ozon '+s+': товар на Ozon есть, а строки в выгрузке Indeepa нет');});
+const inOz=new Set(fo.slice(1).map(r=>String(r[iOf])));
+for(const c of RD.ozon?.catalog||[]){
+  const s=String(c.sku);
+  if(!inScope(s)||inOz.has(s)||!((c.ozStock||0)+(c.ozTransit||0)>0))continue;
+  out.gaps.push((c.ozonSku||'SKU не указан')+' Ozon ('+s+'), остаток '+(c.ozStock||0)+', в пути и заявках '+(c.ozTransit||0)+'. Нет строки в выгрузке Indeepa.');
+}
 console.log('ВБ: строк',out.wbRows,'| расхождений файла с независимым расчётом:',out.wbBad.length);out.wbBad.slice(0,20).forEach(x=>console.log('   ',x));
 console.log('Ozon: наших строк',out.ozRows,'| расхождений:',out.ozBad.length);out.ozBad.slice(0,20).forEach(x=>console.log('   ',x));
 console.log('ВХОДЫ (сайт против сырых данных): кодов с расхождением',out.inBad.length);out.inBad.slice(0,25).forEach(x=>console.log('   ',x));

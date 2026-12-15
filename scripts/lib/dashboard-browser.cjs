@@ -31,6 +31,7 @@ const assets = new Map([
   ['/data-version.json', 'application/json'],
   ['/ОПЫТ.md', 'text/plain; charset=utf-8'],
   ['/calc/ozon-fin.js', 'text/javascript; charset=utf-8'],
+  ['/calc/settlements.js', 'text/javascript; charset=utf-8'],
   ['/calc/resupply.js', 'text/javascript; charset=utf-8'],
 ]);
 

@@ -16,6 +16,20 @@ async function checkOzon(url, dir) {
     const res = await page.evaluate(() => {
       const out = {};
       const rows = ozFinRows(), fixed = ozFixedRate();
+      const byMonth = settlementData();
+      if (RD.ozon.meta.realizationLag) {
+        for(const mp of ['wb','oz']){
+          const month=byMonth.find(p=>p.mp===mp);
+          if(!month || !Number.isFinite(month.result.profit)) throw Error('Нет расчёта по дате продажи '+mp);
+        }
+        for(const p of byMonth){
+          const v=p.result;
+          if(Math.abs(v.net-v.cogs-v.ad-v.profit)>0.02) throw Error('Баланс расчёта '+p.mp+' '+p.key);
+          if(p.actual && Math.abs(p.details.reduce((s,x)=>s+x.reportProfit,0)-p.actual.profit)>0.02)
+            throw Error('Контроль закрытого месяца '+p.mp+' '+p.key);
+        }
+        out.settlements=byMonth.map(p=>[p.mp,p.key,Math.round(p.result.profit),p.result.missing]);
+      }
       const sum = (from, to) => { const r = rows.filter(x => x.date >= from && x.date <= to);
         const s = k => r.reduce((a, x) => a + (x[k] || 0), 0);
         return { n: r.length, rev: Math.round(s('revenue')), mp: Math.round(s('mpFee')), ad: Math.round(s('ad')),
@@ -69,6 +83,20 @@ async function checkOzon(url, dir) {
     await page.waitForTimeout(800);
     const b = await page.$('#mpSwitch button[data-mp="ozon"]'); if (b) { await b.click(); await page.waitForTimeout(1800); }
     res.homeFresh = await page.evaluate(() => (document.getElementById('homeFreshness') || document.querySelector('#homeFresh, .fresh'))?.innerText || '');
+    if (res.settlements) {
+      assert.ok(await page.locator('#monthlySettlement tbody tr').first().isVisible(), 'Не показана сверка продаж');
+      assert.ok((await page.locator('#monthlySettlement').innerText()).includes('Ozon'), 'Нет сверки Ozon');
+      const box = page.locator('#monthlySettlement details');
+      await box.locator('summary').click();
+      await box.locator('tbody tr').first().waitFor({state:'visible'});
+      const values = await box.locator('select option').evaluateAll(nodes=>nodes.map(el=>el.value));
+      for (const value of values) {
+        await box.locator('select').selectOption(value);
+        assert.ok(await box.locator('tbody tr').count(), 'Пустая детализация продаж');
+        assert.doesNotMatch(await box.locator('table').innerText(), /NaN|undefined|Infinity/);
+      }
+      await box.locator('summary').click();
+    }
     await page.evaluate(() => { switchTab('ads'); });
     await page.waitForTimeout(1500);
     const b2 = await page.$('#mpSwitch button[data-mp="ozon"]'); if (b2 && await b2.isVisible()) { await b2.click(); await page.waitForTimeout(1500); }

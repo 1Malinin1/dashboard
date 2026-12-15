@@ -1696,6 +1696,7 @@
   </div>
 
   <div id="homeContent" hidden>
+    <div class="table-card" id="monthlySettlement" style="margin:0 0 14px" hidden></div>
     <div class="kpis4" id="homeKpis"></div>
     <div class="outsplit" id="homeOutSplit" hidden></div>
     <div class="callout-warn" id="homeCostWarning" hidden></div>
@@ -2173,8 +2174,9 @@
 
 <!-- ОБЩИЕ РАСЧЁТЫ — один файл и для сайта, и для scripts/*.cjs (30.10.2026, «тихие ошибки»). ?v= ставит
      scripts/stamp-build.cjs (git-хук) по содержимому файла: изменился расчёт — меняется адрес и build страницы. -->
-<script src="calc/ozon-fin.js?v=5402ab1627"></script>
-<script src="calc/resupply.js?v=aeefa3fdb0"></script>
+<script src="calc/ozon-fin.js?v=02c39a41fd"></script>
+<script src="calc/settlements.js?v=452ba7a2ec"></script>
+<script src="calc/resupply.js?v=a21c9943c1"></script>
 <script>
 /* =========================================================================
    ФОРМАТ ЧИСЕЛ
@@ -5759,6 +5761,7 @@ let funnelIsBaked=false, funnelHasBaked=false;
 // воронка активной площадки: ВБ (FUNNEL_CACHE) или Озон (OZ_FUNNEL); для «Всего» — пусто (смотреть по площадкам)
 function activeFunnel(){ if(_appliedMp==="ozon") return OZ_FUNNEL; if(_appliedMp==="all") return []; return FUNNEL_CACHE; }
 async function fdbRefreshCache(){
+  settlementCache=null;
   // Зашитая воронка (BAKED_FUNNEL) — базовый слой; браузерные загрузки IndexedDB ложатся
   // поверх (даты загрузок перекрывают те же даты снимка). Аналогично финансам/рекламе.
   const raw=(await fdbGetAll(FUNNEL_STORE));
@@ -5784,7 +5787,7 @@ let FINANCE_ROW_COUNT=0;   // сколько уникальных строк о�
    чистая выплата = К перечислению (продажи − возвраты) − логистика − штрафы − удержания − хранение
                     − операции приёмки − стоимость лояльности − баллы лояльности.
    «Возмещение издержек» в итог ВБ не входит (сверено с кабинетом 12.11.2026): у факта reimb = 0,
-   у оценки в reimb лежат «прочие удержания» одной суммой — поэтому слагаемое в finHoldings осталось.
+   в оценке неразделённые удержания хранятся в deduction, reimb сохранено для старых снимков.
    Штуки/выручка считаем только по строкам «Продажа»(+) и «Возврат»(−); служебные строки
    (логистика, возмещение и т.п.) в штуки/выручку не идут. Строки без даты (возмещения и
    прочие удержания без «Даты продажи») относим к последней дате отчёта — они периодные. */
@@ -6554,6 +6557,7 @@ function finAggBySku(rows){
   for(const r of rows){ let b=m[r.sku];
     if(!b){ b=m[r.sku]={sku:r.sku,name:r.name,category:r.category,qty:0,returnsQty:0,cogs:0}; FIN_MONEY.forEach(k=>b[k]=0); }
     b.qty+=r.qty||0; b.returnsQty+=r.returnsQty||0; FIN_MONEY.forEach(k=>b[k]+=r[k]||0);
+    if(r.est) b.estimatedOther=(b.estimatedOther||0)+(r.deduction||0);
     // себестоимость копим построчно — по цене, действовавшей на дату этой строки
     const cpd=costAt(r.sku,r.date); if(cpd!=null) b.cogs+=((r.qty||0)-(r.returnsQty||0))*cpd;
     if((!b.name||b.name===b.sku)&&r.name&&r.name!==r.sku) b.name=r.name;
@@ -10391,7 +10395,7 @@ function renderHomeOzon(){
     ["Логистика",T.logistics],["Возвраты",T.returns],["Платное размещение",T.placement]]
     .filter(x=>x[1]>0);
   document.getElementById("homeKpis").innerHTML=[
-    {lbl:["Прибыль за период (оценка)",profitCoverage("ozon",dates)].filter(Boolean).join(" · "),val:rub(now.profit),hero:true,
+    {lbl:["Ozon · прогноз по дате заказа",profitCoverage("ozon",dates)].filter(Boolean).join(" · "),val:rub(now.profit),hero:true,
      valColor:now.profit>=0?"var(--good-txt)":"var(--crit-txt)",
      delta:dlt(now.profit,prev&&prev.profit),
      tip:`<div class="t-hd">Прибыль Ozon — как считается</div>`
@@ -10511,12 +10515,12 @@ function renderHomeWeeksOz(cat,q){
   const mo=ozMonthly(cat,q);
   if(mo.length<2){ card.hidden=true; return; }
   card.hidden=false;
-  document.getElementById("homeWeeksTitle").textContent="Каждый месяц отдельно";
+  document.getElementById("homeWeeksTitle").textContent="Оперативная оценка по месяцу заказа";
   document.getElementById("homeWeeksCap").textContent=
-    "Сколько принёс КАЖДЫЙ месяц сам по себе — не накопительным итогом. Не зависит от выбранного периода сверху; фильтры по товару и категории применяются.";
+    "Ожидаемый результат заказов каждого месяца с учётом фильтров. Сверка по дате реализации показана выше.";
   document.getElementById("homeWeeksNote").textContent=
     "Ozon · "+mo.length+" "+plural(mo.length,"месяц","месяца","месяцев")
-    +" · месяц КАЛЕНДАРНЫЙ (у ВБ — по неделям ВБ)";
+    +" · по дате заказа";
   const full=mo.filter(m=>m.days>=28);
   const best=full.length? full.reduce((a,b)=>b.margin>a.margin?b:a) : null;
   const worst=full.length>1? full.reduce((a,b)=>b.margin<a.margin?b:a) : null;
@@ -10635,7 +10639,7 @@ function renderHomeAll(){
   const tr=(k,v)=>`<div class="t-row"><span class="k">${k}</span>${v!=null?`<span class="v">${v}</span>`:""}</div>`;
   const sep=`border-top:1px solid var(--grid);margin-top:5px;padding-top:6px`;
   document.getElementById("homeKpis").innerHTML=[
-    {lbl:["Прибыль за период",...new Set([profitCoverage("wb",wSel),profitCoverage("ozon",oSel)])].filter(Boolean).join(" · "),val:rub(profit),hero:true,
+    {lbl:["Оперативный вклад · Ozon по заказам",...new Set([profitCoverage("wb",wSel),profitCoverage("ozon",oSel)])].filter(Boolean).join(" · "),val:rub(profit),hero:true,
      valColor:profit>=0?"var(--good-txt)":"var(--crit-txt)",
      tip:`<div class="t-hd">Прибыль — обе площадки</div>`
        +tr("Wildberries",rub(wProfit))+tr("Ozon",rub(o.profit))
@@ -10671,7 +10675,7 @@ function renderHomeAll(){
   const card=document.getElementById("homeWeeksCard");
   const mo=combinedMonths(cat,q);
   card.hidden=!mo.length;
-  document.getElementById("homeWeeksTitle").textContent="Каждый месяц отдельно";
+  document.getElementById("homeWeeksTitle").textContent="Оперативный расчёт по месяцам · Ozon по заказам";
   document.getElementById("homeWeeksCap").textContent=
     "Месяц у площадок считается по-разному: у Ozon календарный, у ВБ — как в отчётах организации (до июля 2026 целыми неделями, август 03–31.08, с сентября календарный). Поэтому строка месяца — это сумма двух РАЗНЫХ отрезков, и период каждой площадки написан рядом.";
   document.getElementById("homeWeeksNote").textContent=
@@ -10702,7 +10706,77 @@ function renderHomeAll(){
   document.getElementById("homeTable").innerHTML=
     `<tbody><tr><td class="empty-hint">Разбор по товарам смотрите на конкретной площадке — у ВБ и Ozon разные артикулы и разные категории.</td></tr></tbody>`;
 }
+/* Сверка всей площадки. Это отдельный срез от прогноза по заказам и фильтров таблиц ниже. */
+let settlementCache=null;
+function settlementData(){
+  if(!settlementCache || settlementCache.rd!==RD || settlementCache.wb!==FINANCE_CACHE || settlementCache.ads!==ADS_CACHE){
+    settlementCache={rd:RD,wb:FINANCE_CACHE,ads:ADS_CACHE,months:Settlements.months(RD,FINANCE_CACHE,ADS_CACHE)};
+  }
+  return settlementCache.months;
+}
+function renderSettlements(){
+  const card=document.getElementById("monthlySettlement");
+  const list=settlementData().filter(r=>_appliedMp==="all"||(_appliedMp==="ozon"?"oz":"wb")===r.mp);
+  card.hidden=!list.length;
+  if(!list.length) return;
+  const name=v=>v.mp==="oz"?"Ozon":"ВБ";
+  const label=v=>name(v)+" · "+fmtDate(v.from)+" – "+fmtDate(v.to);
+  const recent=list.slice(0,_appliedMp==="all"?6:3);
+  const rows=recent.map(v=>{
+    const t=v.result;
+    const source=v.actual?"Продажи МП"+(t.weighted?" · оценка цены":""):"Оценка"+(v.gaps.length?" · неполная":"");
+    return '<tr><td class="metric">'+label(v)+'</td><td>'+source+'</td><td>'+rub(t.revenue)+'</td><td>'+rub(t.net)
+      +'</td><td>'+rub(t.ad)+'</td><td>'+rub(t.cogs)+'</td><td><strong>'+rub(t.profit)+'</strong></td><td>'
+      +(t.margin==null?"—":pct(t.margin))+'</td><td>'+(v.actual?rub(v.actual.profit):"—")+'</td></tr>';
+  }).join("");
+  const notes=recent.flatMap(v=>{
+    const t=v.result, notes=[];
+    if(t.missing) notes.push(label(v)+" · без подтверждённой себестоимости исключено строк "+t.missing+" ("+fmt(t.missingQty)+" шт.)"
+      +(v.actual?". Их вклад по отчёту "+rub(t.excludedProfit):"")+".");
+    if(v.gaps.length && !v.actual) notes.push(label(v)+" · неполные данные за "+v.gaps.map(d=>fmtDate(d)).join(", ")+".");
+    return notes;
+  });
+  const head='<div class="table-head"><h3>Вклад по дате продажи</h3><span class="muted">Вся площадка · последние месяцы · ₽</span></div>';
+  const grid='<div class="table-scroll"><table class="rnp"><thead><tr><th class="metric">Площадка и период</th><th>Источник</th><th>Выручка</th><th>К оплате до рекламы</th><th>Продвижение</th><th>Себестоимость</th><th>Вклад</th><th>Маржа</th><th>Прибыль в отчёте</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
+  const info='Вклад = к оплате − продвижение − себестоимость продавца. Общехозяйственные расходы не учтены. Последняя колонка показывает полный итог организации с её себестоимостью. '+notes.join(" ");
+  const how=(_appliedMp!=="wb"?"Ozon · выкуп товара и срок до реализации, маржа по предельным ценам. Комиссия по декабрьским заказам рассчитана по отправлениям. ":"")
+    +(_appliedMp!=="ozon"?"ВБ · финансовые отчёты и оценка по выкупу для незакрытых дней. ":"")
+    +"В оперативном расчёте ниже действуют фильтры. Продажи по заказам и поступления за месяц могут отличаться.";
+  card.innerHTML=head+grid+'<div class="cap">'+esc(info)+'</div><div class="cap">'+esc(how)+'</div>';
+// Строки для проверки цен и себестоимости берём из тех же месячных итогов.
+  const detail=document.createElement("details");
+  detail.className="cap";
+  detail.innerHTML='<summary style="cursor:pointer">Проверить вклад и себестоимость по товарам</summary>'
+    +'<div style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0"><select aria-label="Месяц и площадка"></select>'
+    +'<input aria-label="Поиск по номеру" placeholder="SKU, артикул или код 1С"></div>'
+    +'<div class="table-scroll" style="max-height:360px"><table class="rnp"></table></div>';
+  const select=detail.querySelector("select"), search=detail.querySelector("input");
+  list.forEach((v,i)=>select.add(new Option(label(v)+(v.actual?" · Продажи МП":" · оценка"),String(i))));
+  const ozMap=new Map((RD.ozon?.catalog||[]).map(r=>[String(r.sku),r.ozonSku]));
+  const wbMap=new Map(RD.catalog.map(r=>[String(r.supplierCode),r.sku]));
+  function refresh(){
+    const v=list[+select.value], ids=v.mp==="oz"?ozMap:wbMap;
+    const head=['Номер '+name(v),'Код 1С','Продано, шт.','Выручка','Продвижение','Себест. за шт.','Вклад','Маржа'];
+    if(v.actual) head.push("Себест. отчёта","Себест. продавца","Разница затрат");
+    const rows=v.details.map(r=>({...r,id:ids.get(r.code)||"—"}))
+      .filter(r=>(r.id+" "+r.code).toLowerCase().includes(search.value.trim().toLowerCase()))
+      .sort((a,b)=>v.actual ? Math.abs(b.reportCost-b.cogs)-Math.abs(a.reportCost-a.cogs) : (b.profit||0)-(a.profit||0));
+    const cash=n=>n==null?"—":rub(n);
+    const html=rows.map(r=>{
+      const cells=[esc(String(r.id)),esc(r.code),fmt(r.qty),cash(r.revenue),cash(r.ad),
+        r.qty && r.cogs!==null ? cash(r.cogs/r.qty) : "—",cash(r.profit),r.revenue && r.profit!==null?pct(r.profit/r.revenue):"—"];
+      if(v.actual) cells.push(cash(r.reportCost),cash(r.cogs),r.cogs===null?"нет цены":cash(r.reportCost-r.cogs));
+      return '<tr><td>'+cells.join("</td><td>")+'</td></tr>';
+    }).join("");
+    detail.querySelector("table").innerHTML='<thead><tr><th>'+head.join("</th><th>")+'</th></tr></thead><tbody>'
+      +(html||'<tr><td colspan="'+head.length+'">Совпадений нет</td></tr>')+'</tbody>';
+  }
+  detail.ontoggle=()=>{if(detail.open)refresh();};
+  select.onchange=search.oninput=refresh;
+  card.appendChild(detail);
+}
 function renderHomeTab(){
+  renderSettlements();
   // Озон считается по своему тарифу и своему календарю — отдельный рендер
   if(_appliedMp==="ozon"){ renderHomeOzon(); return; }
   if(_appliedMp==="all"){ renderHomeAll(); return; }
@@ -10772,7 +10846,7 @@ function renderHomeTab(){
     tr("Продано нетто",fmt(netQty)+" шт")+tr("Средняя цена",netQty?rub(now.revenue/netQty):"—")+tr("= Выручка",rub(now.revenue));
   const commission=now.revenue-now.payout;   // комиссия WB (кВВ+эквайринг) — заложена в «к перечислению за товар»
   const expParts=[["Комиссия WB",commission],["Логистика",now.logistics],["Прочие удержания (оценка)",now.reimb],
-    ["Хранение",now.storage],["Штрафы",now.penalty],["Удержания",now.deduction],["Приёмка",now.priyomka],
+    ["Хранение",now.storage],["Штрафы",now.penalty],["Удержания, включая оценку",now.deduction],["Приёмка",now.priyomka],
     ["Программа лояльности",now.loyalty+now.loyaltyPts]].filter(x=>Math.round(x[1]));
   const expTip=`<div class="t-hd">Расходы и удержания WB — ${rub(wbHold)}</div>`+
     expParts.sort((a,b)=>b[1]-a[1]).map(([k,v])=>tr(k,rub(v)+" · "+(wbHold?Math.round(v/wbHold*100):0)+"%")).join("")+
@@ -10798,7 +10872,7 @@ function renderHomeTab(){
     Object.entries(catQty).sort((a,b)=>b[1]-a[1]).map(([c,n])=>tr(esc(c),fmt(n)+" шт · "+(netQty?Math.round(n/netQty*100):0)+"%")).join("");
 
   document.getElementById("homeKpis").innerHTML=[
-    {lbl:[hasAds?"Прибыль за период (после рекламы)":"Валовая прибыль за период",profitCoverage("wb",dates)].filter(Boolean).join(" · "),val:rub(profit),
+    {lbl:[hasAds?"ВБ · оперативный вклад после рекламы":"ВБ · до рекламы",profitCoverage("wb",dates)].filter(Boolean).join(" · "),val:rub(profit),
       delta:prev?delta(profit,prevProfit,true):"",hero:true,tip:profitTip,
       valColor:profit>=0?"var(--good-txt)":"var(--crit-txt)",
       spark:profitSeries.length>1? spark(profitSeries,cssv(profit>=0?"--s2":"--crit")):""},
@@ -11462,7 +11536,7 @@ function renderFinLogByCat(now,sp){
     : (sp.fact.length
         ? "Wildberries · только дни с отчётом WB: "+perTxt(sp.fact)+". Дни оценки ("+perTxt(sp.est)
           +") не взяты: в оценке логистика — одна доля выручки на все товары, категории по ней не сравнить."
-        : "Wildberries · за выбранный период отчётов WB нет — только оценка, а в ней логистика одной долей на все товары.");
+        : "Wildberries · за выбранный период отчётов WB нет — только оценка, а в ней логистика отдельно не выделяется.");
   const byCat={};
   rows.forEach(r=>{ const c=normFinCategory(r.sku,r.category)||"—";
     const b=byCat[c]||(byCat[c]={cat:c,logistics:0,storage:0,revenue:0});
@@ -11588,10 +11662,11 @@ function renderFinanceTab(){
   // Выручка = Комиссия WB + Логистика + Хранение/приёмка + Штрафы/удержания + Возмещение + Итого к оплате.
   const commission=now.revenue-now.payout;          // комиссия WB (кВВ+эквайринг, внутри «к перечислению за товар»)
   const storagePriyomka=now.storage+now.priyomka;
-  const finesDed=now.penalty+now.deduction+now.loyalty+now.loyaltyPts;
+  const finesDed=now.penalty+nf.deduction+now.loyalty+now.loyaltyPts;
+  const otherEstimated=ne.deduction+ne.reimb;
   const wbHold=now.revenue-now.net;                  // всё, что WB забрала из выручки
   /* поле reimb у ФАКТА = 0 (возмещение издержек в «Итого к оплате» не входит, сверено с кабинетом 12.11.2026);
-     у ОЦЕНКИ в нём лежат все удержания сверх комиссии и логистики одной суммой */
+     у ОЦЕНКИ все удержания сверх комиссии в одной сумме без разбивки */
   const reimbLbl="Прочие удержания (оценка)";
   const sep=`border-top:1px solid var(--grid);margin-top:5px;padding-top:6px`;
   const tr=(k,v)=>`<div class="t-row"><span class="k">${k}</span>${v!=null?`<span class="v">${v}</span>`:""}</div>`;
@@ -11603,7 +11678,7 @@ function renderFinanceTab(){
   const netTip=`<div class="t-hd">Итого к оплате — из чего складывается</div>`+
     tr("Выручка",rub(now.revenue))+tr("− Комиссия WB","−"+rub(commission))+
     tr("− Логистика","−"+rub(now.logistics))+tr("− Хранение и приёмка","−"+rub(storagePriyomka))+
-    tr("− Штрафы и удержания","−"+rub(finesDed))+tr("− "+reimbLbl,"−"+rub(now.reimb))+
+    tr("− Штрафы и удержания","−"+rub(finesDed))+tr("− "+reimbLbl,"−"+rub(otherEstimated))+
     `<div class="t-row" style="${sep}"><span class="k">= Придёт на счёт</span><span class="v">${rub(now.net)}</span></div>`+
     (hasEst? `<div class="t-row" style="${sep};opacity:.8"><span class="k">из них оценка (${perTxt(sp.est)})</span><span class="v">${rub(ne.net)}</span></div>` : "");
   const commTip=`<div class="t-hd">Комиссия WB</div>`+tr("Выручка − «к перечислению за товар»")+
@@ -11618,10 +11693,10 @@ function renderFinanceTab(){
       spark:series.net.length>1? spark(series.net,cssv("--s2")):""},
     {lbl:"Выручка (до удержаний), ₽",val:rub(now.revenue),delta:(prev?delta(now.revenue,prev.revenue,true):"")+fe(nf.revenue,ne.revenue)},
     {lbl:"Комиссия WB, ₽",val:rub(commission),tip:commTip,delta:fe(nf.revenue-nf.payout,ne.revenue-ne.payout)},
-    {lbl:"Логистика, ₽",val:rub(now.logistics),delta:fe(nf.logistics,ne.logistics)},
+    {lbl:"Логистика, ₽",val:estOnly? "—" : rub(nf.logistics),delta:factOnly},
     {lbl:"Хранение и приёмка, ₽",val:estOnly? "—" : rub(storagePriyomka),delta:factOnly},
     {lbl:"Штрафы и удержания, ₽",val:estOnly? "—" : rub(finesDed),delta:factOnly},
-    {lbl:reimbLbl+", ₽",val:rub(now.reimb),delta:fe(nf.reimb,ne.reimb)},
+    {lbl:reimbLbl+", ₽",val:rub(otherEstimated),delta:fe(0,otherEstimated)},
     {lbl:"Доля удержаний WB",val:now.revenue?pct(wbHold/now.revenue):"—",tip:holdTip},
   ].map(k=>kpiCard(k.tip? {...k,tip:tipBox(k.tip)} : k)).join("");
   wireKpiTips("finKpis");
@@ -11634,12 +11709,10 @@ function renderFinanceTab(){
       noteEl.hidden=false;
       noteEl.innerHTML=`<span class="ht-t">Wildberries · что здесь факт, а что оценка</span>`
         +(sp.fact.length? `<b>Факт</b> по отчётам WB «О реализации» — ${perTxt(sp.fact)}. ` : "")
-        +`<b>Оценка</b> — ${perTxt(sp.est)}: отчётов WB за эти дни нет (доступ закрыт 24.08). `
+        +`<b>Оценка</b> за ${perTxt(sp.est)}. За эти дни отсутствуют отчёты ВБ о реализации. `
         +`Выручка = заказы × % выкупа; «итого к оплате» = ${ne.revenue? pct(ne.net/ne.revenue) : "—"} выручки, `
         +`комиссия WB = ${ne.revenue? pct((ne.revenue-ne.payout)/ne.revenue) : "—"} — доли сняты с фактических недель. `
-        +`Остальные удержания разнесены долями факта: логистика ${hold? pct(ne.logistics/hold) : "—"}, всё прочее — одной строкой `
-        +`«возмещение и прочие удержания». Хранение, приёмка и штрафы в оценке отдельно не видны — их плитки показывают только факт.`
-        +`<span class="ht-note">Сверять с кабинетом WB можно только дни факта. Разложение сходится до рубля: выручка = комиссия + логистика + хранение и приёмка + штрафы и удержания + возмещение и прочее + итого к оплате.</span>`;
+        +`Прочие удержания по дням оценки составили ${rub(hold)}. Логистику, штрафы и хранение показываем только по отчётам ВБ. Закрытые месяцы сверяйте по «Продажам МП» на главной.`;
     }
   }
 
@@ -11655,10 +11728,10 @@ function renderFinanceTab(){
   const struct=[
     {name:"Придёт на счёт (Итого к оплате)",v:now.net,color:cssv("--s2"),cls:"net",sub:feTxt(nf.net,ne.net)},
     {name:"Комиссия WB",v:commission,color:cssv("--s1"),sub:feTxt(nf.revenue-nf.payout,ne.revenue-ne.payout)},
-    {name:"Логистика",v:now.logistics,color:cssv("--s3"),sub:feTxt(nf.logistics,ne.logistics)},
+    {name:"Логистика",v:nf.logistics,color:cssv("--s3"),sub:hasEst?"только по отчётам WB":""},
     {name:"Хранение и приёмка",v:storagePriyomka,color:"color-mix(in srgb, var(--s3) 55%, var(--s1))",sub:hasEst? "только по отчётам WB":""},
     {name:"Штрафы и удержания",v:finesDed,color:cssv("--crit"),sub:hasEst? "только по отчётам WB":""},
-    {name:reimbLbl,v:now.reimb,color:"color-mix(in srgb, var(--crit) 55%, var(--muted))",sub:feTxt(nf.reimb,ne.reimb)},
+    {name:reimbLbl,v:otherEstimated,color:"color-mix(in srgb, var(--crit) 55%, var(--muted))",sub:feTxt(0,otherEstimated)},
   ];
   const structPos=struct.filter(p=>Math.round(p.v)>0);
   const bar=structPos.map(p=>`<div class="seg" style="flex:${Math.max(0.0001,p.v)};background:${p.color}" title="${esc(p.name)} — ${rub(p.v)}"></div>`).join("");
@@ -11670,7 +11743,7 @@ function renderFinanceTab(){
     const wbHold=(r.revenue||0)-net;   // всё, что WB забрала из выручки этого товара
     return {...r, net, wbHold, wbShare:(r.revenue? wbHold/r.revenue : 0),
       commission:(r.revenue||0)-(r.payout||0), storageAll:(r.storage||0)+(r.priyomka||0),
-      finesAll:(r.penalty||0)+(r.deduction||0)+(r.loyalty||0)+(r.loyaltyPts||0)};
+      reimb:r.reimb+(r.estimatedOther||0), finesAll:(r.penalty||0)+(r.deduction||0)-(r.estimatedOther||0)+(r.loyalty||0)+(r.loyaltyPts||0)};
   });
   rows=sortRows(rows,finSortState,{
     name:r=>r.name, qty:r=>r.qty, revenue:r=>r.revenue, commission:r=>r.commission,
@@ -15329,6 +15402,7 @@ function applyMpData(mp, soft){
     if(typeof srColFilters!=="undefined"){ srColFilters={}; } }  // категории/товары перезаполнятся под площадку
 }
 function hydrateData(){
+  settlementCache=null;
   RD = (typeof REAL_DATA!=="undefined") ? REAL_DATA : null;
   _buyoutWin={};                 // окно % выкупа считается от воронки — пересобрать
   _wbFbsCache=null; _klinCache=null; _ozAsgCache=null; _rsCalc=null;   // раскладка своих складов: покрытие ВБ + Клин + назначенное на Ozon

@@ -210,7 +210,56 @@
       return a;
     }
 
-    return { terms: T, fixedRate, unitReports: UR, adRateFor, parts, partIdx, orderFee: fee, feeOn, feeDay,
+    // В операционном срезе остаётся день заказа. Для сверки с реализацией
+    // переносим товары, а рекламу оставляем в дате фактического списания.
+    function realizationRows(from, to) {
+      const sample = M.realizationLag;
+      if (!sample || !sample.counts || !BOH) throw Error('Ozon: нет замера срока реализации или истории выкупа');
+      const lag = Object.entries(sample.counts).map(([k, n]) => [+k, n]);
+      const total = lag.reduce((s, [, n]) => s + n, 0);
+      if (!(total > 0) || lag.some(([k, n]) => !Number.isInteger(k) || k < 0 || !Number.isInteger(n) || n < 0))
+        throw Error('Ozon: неверное распределение по дням реализации');
+      const buckets = new Map(), shifts = new Map(), dayMs = 86400000;
+      const key = (d, sku) => d + '|' + sku;
+      function bucket(d, sku) {
+        const k = key(d, sku);
+        if (!buckets.has(k)) buckets.set(k, {date:d, sku, qty:0, revenue:0, tariffRevenue:0, net:0, ad:0});
+        return buckets.get(k);
+      }
+      const earliest = new Date(Date.parse(from) - Math.max(...lag.map(([k]) => k)) * dayMs).toISOString().slice(0,10);
+      for (const r of rows()) {
+        if (r.date < earliest || r.date > to) continue;
+        if (r.date >= from && r.ad) bucket(r.date, r.sku).ad += r.ad;
+        if (!r.ordQty) continue;
+        if (!shifts.has(r.date)) {
+          const dates = lag.map(([k,n]) => [new Date(Date.parse(r.date) + k * dayMs).toISOString().slice(0,10), n / total])
+            .filter(([d,w]) => w && d >= from && d <= to);
+          const win = BOH.filter(h => h.builtAt.slice(0,10) <= r.date).pop();
+          shifts.set(r.date, {dates,win});
+        }
+        const {dates,win} = shifts.get(r.date);
+        if (!dates.length) continue;
+        // На ранней границе истории нет замера для части длинного хвоста.
+        if (!win) continue;
+        if (!(win.all > 0)) throw Error('Ozon: нет применимого замера выкупа на ' + r.date);
+        const bo = win.bySku?.[r.sku] ?? win.all;
+        if (!(bo >= 0 && bo <= 1)) throw Error('Ozon: неверный выкуп ' + r.sku);
+        for (const [d, w] of dates) {
+          const v = bucket(d, r.sku), share = w * bo / win.all;
+          v.qty += r.ordQty * bo * w;
+          v.tariffRevenue += r.ordRub * bo * w;
+          v.revenue += r.revenue * share;
+          // В декабре здесь уже учтена комиссия каждого отправления.
+          v.net += (r.revenue - r.mpFee + r.ad) * share;
+        }
+      }
+      return [...buckets.values()].map(v => {
+        const cp = costAt(v.sku, v.date);
+        const cogs = v.qty && !(cp > 0) ? null : v.qty * cp;
+        return {...v, cogs, profit:cogs === null ? null : v.net - cogs - v.ad};
+      });
+    }
+    return { terms: T, fixedRate, unitReports: UR, adRateFor, parts, partIdx, orderFee: fee, feeOn, feeDay, realizationRows,
       ozzOn: ozz, buyoutHist: BOH, buyoutFor, costMap: { now: costNow, hist: costHist }, costAt, rows, aggregate };
   }
 

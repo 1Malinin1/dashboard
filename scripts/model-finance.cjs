@@ -126,14 +126,8 @@ function costAt(sku,d){ const x=catBySku[sku]; if(!x) return 0;
    не переписывается. Дни 03.08–01.11 считаются по 29.06–02.08, с 09.11 — по неделе 02–08.11. */
 const BLOCKS=(Array.isArray(MODEL.blocks)&&MODEL.blocks.length)? MODEL.blocks.slice().sort((a,b)=>a.to<b.to?-1:1)
   : [{from:MODEL.from,to:MODEL.to,payoutRate:MODEL.payoutRate,commissionRate:MODEL.commissionRate,logShare:null}];
-const factLogShareAll=(()=>{ let log=0,hold=0;
-  O.BAKED_FINANCE.forEach(r=>{ log+=r.logistics||0;
-    hold+=(r.logistics||0)+(r.penalty||0)+(r.storage||0)+(r.reimb||0)+(r.deduction||0)+(r.priyomka||0)+(r.loyalty||0)+(r.loyaltyPts||0); });
-  return hold? log/hold : 0; })();
 function rateFor(d){ let pick=BLOCKS[0]; BLOCKS.forEach(b=>{ if(b.to<d) pick=b; });
-  const commRate=pick.commissionRate, payRate=pick.payoutRate;
-  return {block:pick, commRate, payRate, holdRate:Math.max(0,(1-commRate)-payRate),   // всё, что удерживают сверх комиссии
-    logShare: pick.logShare!=null? pick.logShare : factLogShareAll}; }
+  return {commRate:pick.commissionRate, payRate:pick.payoutRate}; }
 const rateSeg=[];   // для отчёта: какой коэффициент к каким дням применён
 
 const dIdx={}; S.dates.forEach((d,i)=>dIdx[d]=i);
@@ -204,7 +198,7 @@ for(let d=FROM; d<=TO; d=addD(d,1)){
   if(!Object.keys(bySku).length) continue;
   const mbD=mbFor(d);
   const RT=rateFor(d), ue=ueFor(d);
-  const commRate=RT.commRate, factLogShare=RT.logShare;
+  const commRate=RT.commRate;
   const payRate=ue? ue.k : RT.payRate;
   const holdRate=Math.max(0,(1-commRate)-payRate);
   { const last=rateSeg[rateSeg.length-1]; const src=ue? ('отчёт организации '+ue.u.from.slice(0,7)+(ue.kind==='in'? ' (месяц отчёта)': ue.kind==='fwd'? ' и раньше, всего отчётов '+ue.n+' (действует после них)':' (ближайший, дни до первого отчёта)')) : ('отчёты ВБ '+RT.block.from+'…'+RT.block.to);
@@ -218,12 +212,13 @@ for(let d=FROM; d<=TO; d=addD(d,1)){
     if(!cp && qty>0) noCost.add(sku);
     const hold=rev*holdRate;
     const payout=rev*payRate+hold;
-    const log=hold*factLogShare, rest=hold-log;
+    // В модели известна только доля к оплате. Распределять остаток по
+    // логистике и возмещениям без детализации операций нельзя.
     rows.push({id:d+'_'+sku, date:d, sku,
       name:(c&&c.name)||sku, category:(c&&c.category)||'',
       qty:+qty.toFixed(2), returnsQty:0, revenue:+rev.toFixed(2),
-      payout:+payout.toFixed(2), logistics:+log.toFixed(2), penalty:0, storage:0,
-      reimb:+rest.toFixed(2), deduction:0, priyomka:0, loyalty:0, loyaltyPts:0,
+      payout:+payout.toFixed(2), logistics:0, penalty:0, storage:0,
+      reimb:0, deduction:+hold.toFixed(2), priyomka:0, loyalty:0, loyaltyPts:0,
       cogsEst:+(qty*cp).toFixed(2), est:true});
     revTot+=rev; cogsTot+=qty*cp; qtyTot+=qty; netTot+=rev*payRate;
   });
@@ -262,12 +257,14 @@ if(UE.length>1){ console.log('\n  ПРОВЕРКА ВСЛЕПУЮ (месяц с
   for(let i=1;i<UE.length;i++){ const u=UE[i], pv=UE[i-1];
     let cg=0,q=0; for(let d=u.from; d<=u.to; d=addD(d,1)){ const e=saleEst(d); for(const k in e){ cg+=e[k].qty*costAt(k,d); q+=e[k].qty; } }
     const netP=u._revAll*pv._kFwd, ads=adsOf(u.from,u.to), cd=(u.flags&&u.flags.costDiffTotal)||0;
-    const profP=netP-cg-ads, profOrg=u.totals.profit+cd;      // прибыль организации при ценах продавца
+    // Строки без подтверждённой цены остаются в этой контрольной сумме
+    // по отчёту. Строго сопоставимый срез выводится в settlement-report.
+    const profP=netP-cg-ads, profOrg=u.totals.profit+cd;
     console.log('     '+u.from.slice(0,7)+': к оплате оценка '+R(netP)+' против '+R(u.totals.net)+' ('+R(netP-u.totals.net)+')'
       +' · штук '+Math.round(q)+' против '+u.totals.qty
       +' · себестоимость '+R(cg)+' против '+R(u.totals.cost-cd)+' по ценам продавца ('+R(cg-(u.totals.cost-cd))+')'
       +' · реклама '+R(ads)+' против '+R(u.totals.promo)+' ('+R(ads-u.totals.promo)+')');
-    console.log('              ПРИБЫЛЬ оценка '+R(profP)+' против '+R(profOrg)+' у организации при ценах продавца → ошибка '+R(profP-profOrg)
+    console.log('              ПРИБЫЛЬ оценка '+R(profP)+' против '+R(profOrg)+' по отчёту с заменой подтверждённых цен → ошибка '+R(profP-profOrg)
       +(cd? '   (в отчёте организации '+R(u.totals.profit)+'; её себестоимость отличается на '+R(cd)+')' : '')); } }
 console.log('  итого к оплате:           '+R(net));
 console.log('  себестоимость проданного: '+R(cogsTot)+'  ('+Math.round(qtyTot).toLocaleString('ru-RU')+' шт)');
