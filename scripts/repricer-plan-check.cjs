@@ -71,7 +71,10 @@ D.rows.forEach(r=>{const s=r.sup;const e=[];
   if(Math.abs((r.ordOz||0)-ordOzRaw(s))>0.01)e.push('заказы Ozon/дн сайт '+r.ordOz+' ≠ ряд '+ordOzRaw(s));
   if(Math.abs((r.stockWb||0)-(wbStock[s]||0))>0.5)e.push('остаток ВБ сайт '+r.stockWb+' ≠ каталог '+(wbStock[s]||0));
   if(Math.abs((r.wbTr||0)-(ship[s]||0))>0.5)e.push('в пути на ВБ сайт '+r.wbTr+' ≠ журнал '+(ship[s]||0));
-  const q=own(s), wq=q.klin+Object.entries(RD.warehouse.bySup?.[s]?.wh||{}).filter(([n])=>/^СХ\s+Солнечногорск$/i.test(n.trim())).reduce((a,[,v])=>a+v,0);if(Math.abs((r.whQty||0)-wq)>0.5)e.push('свои склады сайт '+r.whQty+' ≠ ведомость '+wq);
+  const q=own(s), current=RD.warehouse.date>='2026-12-16';
+  const wq=(current?0:q.klin)+Object.entries(RD.warehouse.bySup?.[s]?.wh||{}).filter(([n])=>current?
+    /^(?:Склад\s+)?(?:FBS|ШЛП)$/i.test(n.trim()):/^СХ\s+Солнечногорск$/i.test(n.trim())).reduce((a,[,v])=>a+v,0);
+  if(Math.abs((r.whQty||0)-wq)>0.5)e.push('свои склады сайт '+r.whQty+' ≠ ведомость '+wq);
   const bs=bat(s).map(x=>x.t+':'+x.q).sort().join(','), ss=(r.supplies||[]).filter(x=>x.t>0).map(x=>x.t+':'+x.q).sort().join(',');if(bs!==ss)e.push('партии сайт ['+ss+'] ≠ файл заказов ['+bs+']');
   if(e.length)out.inBad.push(s+': '+e.join('; '));});
 // наши коды Ozon с товаром, которых нет в файле Ozon

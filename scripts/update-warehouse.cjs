@@ -31,6 +31,7 @@ const whArg=takeArg('--wh');
 const kind=(argv[0]||'').toLowerCase();
 const file=argv[1];
 const dateArg=argv[2]||new Date().toISOString().slice(0,10);
+const current=kind==='stock' && require('../calc/resupply.js').currentWarehouses(dateArg);
 if(!['stock','china','order'].includes(kind)||!file){
   console.error('usage: node scripts/update-warehouse.cjs [--wh msk|nsk1|nsk2] <stock|china|order> <файл.xls> [ГГГГ-ММ-ДД]');process.exit(1);}
 
@@ -44,8 +45,7 @@ const num=v=>{ const s=S(v).replace(/[\s ]/g,'').replace(/,/g,''); if(!s) return
 // Без приведения к одному имени мерж по складам добавил бы ВТОРОЙ склад рядом со старым
 // и задвоил остаток (старый бы сохранился как «отсутствующий в файле»). Приводим к каноничным
 // именам — тем, что понимает дашборд (whShort в index.html).
-// МАРШРУТЫ СКЛАДОВ — с 27.10.2026 по ПРАВИЛА.md ЗАП-08/11/13: все свои склады (Клин, Евросиб, Нск-1, Москва
-// «СХ + РЦ Солнечногорск») отгружают на ВБ FBO и Ozon; правила 27.08.2026 («Москва никуда не отгружает» и т.п.) — история.
+// С 16.12 в подсорте только ШЛП и FBS. Прежняя схема ниже относится к истории.
 /* «РВБ Клин» — ПЯТЫЙ СВОЙ СКЛАД, появился 05.10.2026. Продавец: «это мой ещё один новый склад
    временного товара для вб, с него впоследствии товар уезжает на WB FBO». То есть это ПЕРЕВАЛКА
    под Wildberries: товар уже наш и физически лежит, но ещё не принят в FBO (в отчёте остатков ВБ
@@ -75,9 +75,11 @@ const num=v=>{ const s=S(v).replace(/[\s ]/g,'').replace(/,/g,''); if(!s) return
    любое «озон»: расширять его нельзя. */
 const WH_MSK='СХ Солнечногорск', WH_MSK2='РЦ Солнечногорский', WH_NSK1='Склад FBS', WH_NSK2='Склад Евросиб',
       WH_KLIN='РВБ Клин', WH_OZS='Ozon СФО', WH_OZC='Ozon ЦФО';
-const WH_ALIAS={msk:WH_MSK, msk2:WH_MSK2, nsk1:WH_NSK1, nsk2:WH_NSK2, klin:WH_KLIN,
+const WH_SHLP='Склад ШЛП';
+const WH_ALIAS={msk:WH_MSK, msk2:WH_MSK2, nsk1:WH_NSK1, fbs:WH_NSK1, shlp:WH_SHLP, nsk2:WH_NSK2, klin:WH_KLIN,
                 ozsfo:WH_OZS, ozcfo:WH_OZC};
-const KNOWN_WH=new Set([WH_MSK, WH_MSK2, WH_NSK1, WH_NSK2, WH_KLIN, WH_OZS, WH_OZC]);
+const KNOWN_WH=new Set(current ? [WH_NSK1, WH_NSK2, WH_OZS, WH_OZC, WH_SHLP] :
+  [WH_MSK, WH_MSK2, WH_NSK1, WH_NSK2, WH_KLIN, WH_OZS, WH_OZC]);
 const whForced=whArg? (WH_ALIAS[(''+whArg).toLowerCase()]||S(whArg)) : null;
 /* «РЦ Солнечногорский (Москва)» — ОТДЕЛЬНАЯ площадка, появилась 28.08.2026. Держим её
    отдельным складом, а не сливаем с «СХ Солнечногорск»: продавец видит обе строки, а на
@@ -90,6 +92,7 @@ const whForced=whArg? (WH_ALIAS[(''+whArg).toLowerCase()]||S(whArg)) : null;
    как есть — оно не попадёт в KNOWN_WH и честно уйдёт в блок «не посчитано».
    Правило обязано стоять ДО «евросиб». В файле 07.09.2026 колонка пустая, но появиться может. */
 const canonWh=v=>{ if(whForced) return whForced; const s=S(v);
+  if(/^(?:склад\s+)?шлп$/i.test(s)) return WH_SHLP;
   if(/ответхран|отв\.?\s*хран/i.test(s)) return s;
   // виртуальные склады «назначено на Ozon» — ТОЛЬКО СФО и ЦФО, см. блок выше
   if(/(озон|ozon)/i.test(s) && /сфо/i.test(s)) return WH_OZS;
@@ -147,8 +150,7 @@ if(layout==='A'){
   const iCode=iCodeFound>=0? iCodeFound : H.findIndex(x=>CODE_HDRS.includes(x));
   /* НАПРАВЛЕНИЕ ТОВАРА — колонка «Артикул для WB (св-во Номенклатура)» (продавец 10.11.2026, ЗАП-19):
      «RF» или пусто — только розница; «WB» — только маркетплейсы (ВБ и Ozon); «RF/WB» — и маркетплейсы, и розница.
-     Свободный Евросиб у «RF/WB» — розница (ключ `retail`), а у «WB» розницы нет — это товар маркетплейсов, он пишется
-     складом «Склад Евросиб (МП)» (whKey → `nsk2`, склад-источник как до 10.11). */
+     С 16.12 весь Евросиб остаётся рознице независимо от признака. */
   iMarker=H.findIndex(x=>/артикул\s+для\s+wb/i.test(x));
   /* ТОВАР МАРКЕТПЛЕЙСОВ — ПО ЭТОЙ ЖЕ КОЛОНКЕ, А НЕ ТОЛЬКО ПО КАТАЛОГАМ (18.11.2026). Продавец (18.11): «где идут позиции
      с RF/WB либо WB — эти товары будут в продаже для маркетплейса, где пусто — розничные». 18.11 десять новинок с «RF/WB»,
@@ -189,7 +191,7 @@ if(layout==='A'){
        В выгрузке начали появляться колонки вроде «Склад ОЗОН ПФО», «Склад ОЗОН СФО»,
        «Склад РВБ ПФО». Продавец подтвердил: этого товара нет ни у него на складе, ни на
        площадке — это баг выгрузки, считать его нельзя. Раньше любая незнакомая колонка молча
-       становилась новым складом и попадала в остаток; теперь берём ровно четыре своих склада,
+       становилась новым складом и попадала в остаток. Берём склады по дате среза,
        всё остальное складываем в «не посчитано» и печатаем списком, чтобы это было видно.
        Явный ярлык --wh белый список обходит: это осознанное решение оператора. */
     const w=canonWh(h);
@@ -219,7 +221,8 @@ if(layout==='A'){
     const mk=iMarker>=0? S(r[iMarker]).toUpperCase().replace(/\s+/g,'') : '';
     if(mk==='WBES'){ dirBySup[k]=mk; supSet.delete(k); continue; }
     if(iMarker>=0 && supSet.has(k)) dirBySup[k]=mk||'RF';
-    const mpOnly=/WB/.test(mk) && !/RF/.test(mk);             // «WB» (и «WB ES») — только маркетплейсы
+    if(current && iMarker>=0 && !['WB','RF/WB'].includes(mk)) continue;
+    const mpOnly=!current && /WB/.test(mk) && !/RF/.test(mk);
     let sum=0; const wh={};
     cols.forEach(c=>{ const v=num(r[c.i]); if(v>0){ const nm=(mpOnly && /евросиб/i.test(c.name))? c.name+' (МП)' : c.name;
       wh[nm]=(wh[nm]||0)+v; sum+=v; } });
@@ -278,9 +281,14 @@ if(kind==='stock'){
   const prev=(RD.warehouse&&RD.warehouse.bySup)||{};
   const kept=new Set();
   Object.entries(prev).forEach(([k,v])=>{
-    if(dirBySup[k]==='WBES') return;
+    if(dirBySup[k]==='WBES'||(current&&dirBySup[k]==='RF')) return;
     const keep={}; let sum=0;
-    Object.entries(v.wh||{}).forEach(([n,q])=>{ if(!fileWh.has(n)){ keep[n]=q; sum+=q; kept.add(n); } });
+    // ЗАП-35. Удалённые склады остаются в истории. При частичной загрузке сохраняем остальные действующие.
+    Object.entries(v.wh||{}).forEach(([n,q])=>{
+      const name=current && n===WH_NSK2+' (МП)' ? WH_NSK2 : n;
+      if(fileWh.has(name) || (current&&!KNOWN_WH.has(name))) return;
+      keep[name]=(keep[name]||0)+q; sum+=q; kept.add(name);
+    });
     if(sum<=0) return;
     const e=bySup[k]||(bySup[k]={qty:0,wh:{}});
     e.qty+=sum; Object.entries(keep).forEach(([n,q])=>{ e.wh[n]=(e.wh[n]||0)+q; byWh[n]=(byWh[n]||0)+q; });
@@ -342,7 +350,7 @@ if(kind==='stock'){
     const cnt={}; Object.values(dirBySup).forEach(m=>cnt[m]=(cnt[m]||0)+1);
     let eRet=0, eMp=0; Object.values(bySup).forEach(v=>Object.entries(v.wh||{}).forEach(([n,q])=>{ if(/евросиб/i.test(n)){ if(/\(мп\)/i.test(n)) eMp+=q; else eRet+=q; } }));
     console.log('Направление товара (колонка «Артикул для WB», ЗАП-19): '+Object.entries(cnt).map(([m,c])=>m+' '+c).join(' · ')
-      +' | Евросиб: розница (RF/WB) '+eRet.toLocaleString('ru-RU')+' шт · товар маркетплейсов (WB) '+eMp.toLocaleString('ru-RU')+' шт'); }
+      +' | Евросиб, розница '+(eRet+eMp).toLocaleString('ru-RU')+' шт'); }
 
   /* ИСТОРИЯ СВОЕГО СКЛАДА ПО ДНЯМ — `RD.whHistory[дата]` (заведено 05.10.2026 под вкладку
      «Остатки»). Зачем: ведомость 1С — СНИМОК НА МОМЕНТ выгрузки, прошлые дни из неё не достать,

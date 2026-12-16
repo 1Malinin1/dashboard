@@ -2,11 +2,10 @@
 // но в консоли. ЗАПУСКАТЬ ПОСЛЕ ЛЮБОГО ОБНОВЛЕНИЯ ОСТАТКОВ (ВБ, Озон, свой склад) —
 // это правило продавца: после каждой заливки он хочет видеть, что и куда отгружать.
 //
-// Правила с 27.10.2026 (ПРАВИЛА.md: ЗАП-08, ЗАП-11, ЗАП-13). Считает calc/resupply.js — тот же файл, что у сайта:
+// Правила ЗАП-35, ЗАП-11, ЗАП-13. Общий расчёт с сайтом в calc/resupply.js.
 //   НАПРАВЛЕНИЯ: ВБ FBO; Ozon «Москва и МО» (ЦФО + Питер + Юг) и «Казань / Нижний Новгород»
 //     (Приволжье; склады НН Ozon числит в кластере «Казань»). Кластеры вне округов — не считаем.
-//   СКЛАДЫ-ИСТОЧНИКИ: Клин, Нск-1, Москва — в этом порядке (сначала склады без FBS). Евросиб — розница (ЗАП-19, 10.11.2026):
-//   не источник и не в расчёте, колонка «Евр.розн» — справочно.
+//   ИСТОЧНИКИ с 16.12.2026 — Склад ШЛП и FBS. Евросиб — только розница.
 //   продаж/дн     = заказы за 7 дней ÷ 7 × % выкупа; у Ozon делится на направления по доле спроса
 //                   кластеров (лист «Товар-кластер», `ozon.clusters`);
 //   покрытие      = ВБ: остаток на складах WB + журнал отгрузок; Ozon: остаток + в пути кластеров
@@ -43,7 +42,7 @@ const RS=Resupply.create(RD,{funnelWb:FUNNEL_WB, funnelOz:(RD.ozon&&RD.ozon.funn
 const BUYOUT_WIN=Resupply.BUYOUT_WIN, NSK2_MIN_TAKE=Resupply.NSK2_MIN_TAKE;
 const PALLETS_PER_TRUCK=Resupply.PALLETS_PER_TRUCK, MAX_CODES_PER_TRUCK=Resupply.MAX_CODES_PER_TRUCK;
 const BASE_DAYS=Resupply.RESUPPLY_DAYS, TOPUP_MAX_DAYS=Resupply.TOPUP_MAX_DAYS, TOPUP_MIN_BASE=Resupply.TOPUP_MIN_BASE;
-const WH_ORDER=Resupply.RESUP_WH, WH_NAME=Resupply.RESUP_WH_SHORT, whKey=Resupply.whKey;
+const WH_ORDER=Resupply.sourcesFor(RD.warehouse?.date), WH_NAME=Resupply.RESUP_WH_SHORT, whKey=Resupply.whKey;
 // названия направлений для печати (у ВБ в отчёте короче, чем на сайте)
 const DIRS=[{key:'oMsk',name:'Ozon · Москва и МО'},{key:'oKzn',name:'Ozon · Казань / Нижний Новгород'},{key:'wFbo',name:'ВБ FBO'}];
 const dirByKey=Object.fromEntries(DIRS.map(d=>[d.key,d]));
@@ -72,7 +71,7 @@ const urgent=needAny.filter(r=>r.minDays<10);
         +b.dead.join(', ')+') → взят прежний источник'));
 });
 console.log('');
-console.log('ПОДСОРТ ПО ПРАВИЛАМ С 27.10 (база '+BASE_DAYS+' дн, добор от '+TOPUP_MIN_BASE+' палл товаром до '
+console.log('ПОДСОРТ (база '+BASE_DAYS+' дн, добор от '+TOPUP_MIN_BASE+' палл товаром до '
   +TOPUP_MAX_DAYS+' дн) · остатки ВБ на '+((RD.meta&&RD.meta.stockSnapshotDate)||'—')
   +' · Озон на '+((RD.ozon&&RD.ozon.meta&&RD.ozon.meta.stockDate)||'—')
   +' (кластеры на '+(CL.date||'—')+') · склад на '+((RD.warehouse&&RD.warehouse.date)||'не загружен'));
@@ -96,12 +95,11 @@ console.log('Требуют отгрузки: '+needAny.length+' позиций 
 { const byW={}; WH_ORDER.forEach(w=>{ byW[w]=sum(r=>r.pool[w]); });
   const tot=sum(r=>r.have);
   console.log('Останется на своих складах: '+F(sum(r=>r.rest))+' шт из '+F(tot)+' (без назначенного на Ozon): '
-    +WH_ORDER.filter(w=>w!=='nsk2'||byW[w]>0).map(w=>WH_NAME[w]+' '+F(byW[w])).join(' · ')
+    +WH_ORDER.map(w=>WH_NAME[w]+' '+F(byW[w])).join(' · ')
     +' · Евросиб — розница, не в расчёте (ЗАП-19): '+F(sum(r=>r.whRetail||0))+' шт'); }
 { const h=sum(r=>WH_ORDER.reduce((a,w)=>a+r.hold[w],0));
   if(h) console.log('Из них держим за Ozon (машина Ozon не собралась, на ВБ не отдаём): '+F(h)+' шт'); }
-const fbsLeft=sum(r=>r.pool.nsk1+r.pool.msk);
-console.log('Под FBS ВБ остаётся (Нск-1 + Москва): '+F(fbsLeft)+' шт');
+console.log('Под FBS ВБ остаётся после отгрузок и резерва Ozon '+F(sum(r=>r.wbFbsFree))+' шт');
 
 if(plan.length){
   console.log('\nПЛАН МАШИН ('+PALLETS_PER_TRUCK+' паллет, ≤ '+MAX_CODES_PER_TRUCK+' кодов, один склад → одно направление):');
@@ -132,12 +130,11 @@ if(noPal.length) console.log('\nБез вместимости паллеты (в
 const toShip=rows.filter(r=>r.shipO>0||r.shipW>0);
 if(toShip.length){
   console.log('\nЧТО ОТГРУЗИТЬ (топ-'+TOP+' по количеству):');
-  console.log('  код 1С    склад  →Оз.Мск →Оз.Каз   →ВБ    Клин Евр.розн  Нск-1    Мск   ост.  дн Мск  дн Каз  дн ВБ  товар');
+  console.log('  код 1С    склад  →Оз.Мск →Оз.Каз   →ВБ'+WH_ORDER.map(w=>WH_NAME[w].padStart(11)).join('')+'  розница   ост.  дн Мск  дн Каз  дн ВБ  товар');
   toShip.sort((a,b)=>(b.shipO+b.shipW)-(a.shipO+a.shipW)).slice(0,TOP).forEach(r=>
     console.log('  '+r.sup.padEnd(9)+String(r.have).padStart(6)+String(r.D.oMsk.ship||'-').padStart(8)
       +String(r.D.oKzn.ship||'-').padStart(8)+String(r.D.wFbo.ship||'-').padStart(6)
-      +String(r.whKlin).padStart(8)+String(r.whRetail||0).padStart(8)+String(r.whNsk1).padStart(7)
-      +String(r.whMsk).padStart(7)+String(r.rest).padStart(7)
+      +WH_ORDER.map(w=>String(r.sourceFree[w]).padStart(11)).join('')+String(r.whRetail||0).padStart(9)+String(r.rest).padStart(7)
       +String(D(r.D.oMsk.days)).padStart(8)+String(D(r.D.oKzn.days)).padStart(8)+String(D(r.D.wFbo.days)).padStart(7)
       +'  '+(r.name||'').slice(0,28)));
 }
@@ -149,21 +146,6 @@ if(urgent.length){
       +(r.have<=0? (r.china||r.order? '  (едет: '+(r.china?'Китай '+r.china:'')+(r.china&&r.order?' + ':'')+(r.order?'произв. '+r.order:'')+')' : '  (взять негде)') : '')
       +'  '+(r.name||'').slice(0,34)));
 }
-// ---- ПОДСОРТ С ЕВРОСИБА ВРУЧНУЮ (ЗАП-19, продавец 10.11.2026): «единственное исключение — если товара на мп осталось менее
-// чем на 30 дней… и для розницы товара хватит, пока приедет новая поставка»; динамики розницы у нас нет — только сигнал,
-// решает и везёт продавец. Запас на площадке — ПОСЛЕ машин этого плана; у кода есть розница на Евросибе.
-{ const LOW=30, dd=(cov,spd)=>spd>0? cov/spd : Infinity;
-  const lst=[];
-  rows.forEach(r=>{ const ret=r.whRetail||0; if(ret<=0) return;
-    const oD=dd((r.oCov||0)+(r.shipO||0), r.oSpd||0), wD=dd((r.wCov||0)+(r.shipW||0), r.wSpd||0);
-    if(oD<LOW || wD<LOW) lst.push({r,ret,oD,wD,min:Math.min(oD,wD)}); });
-  if(lst.length){
-    console.log('\nНА МАРКЕТПЛЕЙСЕ МЕНЬШЕ '+LOW+' ДНЕЙ — МОЖНО ПОДСОРТИРОВАТЬ С ЕВРОСИБА ВРУЧНУЮ (розница должна дожить до партии; динамики розницы нет — решаете вы):');
-    lst.sort((a,b)=>a.min-b.min).slice(0,TOP).forEach(x=>console.log('  '+x.r.sup.padEnd(9)
-      +'Ozon '+String(D(x.oD)).padStart(4)+' дн · ВБ '+String(D(x.wD)).padStart(4)+' дн (после машин плана) · Евросиб (розница) '+String(x.ret).padStart(6)+' шт'
-      +(x.r.order? ' · едет с производства '+x.r.order : '')+'  '+(x.r.name||'').slice(0,34)));
-    if(lst.length>TOP) console.log('  … ещё '+(lst.length-TOP));
-  } }
 // ---- ТОВАР-ПРЕЕМНИК (ЗАП-23, 18.11.2026): «как только 519575 закончится на Ozon и на ВБ, мы будем поставлять 519578» ----
 // `meta.successors` = [{code, after, since, note}]: код лежит (обычно на Евросибе как розница) и ждёт, пока кончится другой. Печатаем
 // состояние «предшественника» на площадках; кончился на обеих — сигнал продавцу (сам подсорт он ставит руками: резерв/пометка WB).
@@ -173,13 +155,13 @@ if(urgent.length){
     const ozBy={}; ((RD.ozon&&RD.ozon.catalog)||[]).forEach(c=>{ ozBy[''+c.sku]=(c.ozStock||0)+(c.ozTransit||0); });
     const wh=(RD.warehouse&&RD.warehouse.bySup)||{};
     console.log('\nЖДУТ, ПОКА КОНЧИТСЯ ДРУГОЙ ТОВАР (ЗАП-23):');
-    SC.forEach(x=>{ const w=wbBy[x.after]||0, o=ozBy[x.after]||0, have=(wh[x.code]&&wh[x.code].qty)||0;
+    SC.forEach(x=>{ const w=wbBy[x.after]||0, o=ozBy[x.after]||0, have=Resupply.warehouseStock(wh[x.code]?.wh,RD.warehouse?.date).available;
       console.log('  '+(w<=0&&o<=0? '⚠ ПОРА: ' : '  ')+x.code+' после '+x.after+' — у '+x.after+' сейчас ВБ '+w+' шт (с отгрузками в пути) · Ozon '+o+' шт (с путём)'
-        +' · у '+x.code+' на своих складах '+have+' шт'+(w<=0&&o<=0? ' → ставьте '+x.code+' в отгрузку (резерв/пометка WB в 1С)' : '')); }); } }
+        +' · у '+x.code+' доступно '+have+' шт'+(w<=0&&o<=0&&have>0? ' → проверьте отгрузку '+x.code : '')); }); } }
 // ---- самопроверка правил ЗАП-13 (печатает только нарушения) ----
 { const bad=[];
   rows.forEach(r=>WH_ORDER.forEach(w=>{ if(r.pool[w]<0) bad.push(r.sup+': склад '+WH_NAME[w]+' ушёл в минус '+r.pool[w]);
-    if(r.hold[w]<0) bad.push(r.sup+': отрицательное «держим за Ozon»'); }));
+    if(r.hold[w]<0||r.hold[w]>r.pool[w]) bad.push(r.sup+': неверный резерв Ozon на '+WH_NAME[w]); }));
   rows.forEach(r=>{ if(r.shipO+r.shipW>r.have) bad.push(r.sup+': отгрузка '+(r.shipO+r.shipW)+' больше склада '+r.have); });
   plan.forEach(pe=>{
     pe.trucks.forEach((t,i)=>{ const pl=t.items.reduce((a,x)=>a+x.pal,0);

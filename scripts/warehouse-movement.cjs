@@ -19,6 +19,7 @@ function observations(rd, until) {
   const movements = [];
   for (let i = 1; i < dates.length; i++) {
     const from = dates[i-1], date = dates[i], a = history[from], b = history[date];
+    if (date >= '2026-12-16') continue; // Колонка Клина снята, отгрузка этим не подтверждается.
     if (!a.reserve || !b.reserve) continue;
     for (const code of new Set([...Object.keys(a.bySup || {}), ...Object.keys(a.reserve)])) {
       if (rd.warehouse?.dirBySup?.[code] === 'WBES') continue;

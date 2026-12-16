@@ -73,20 +73,18 @@ if(!CODE){ console.error('Задайте WB_CODE в окружении для з
     const v=P[s];
     const hasWb=v&&v.wb>0, hasOz=v&&v.oz>0;
     if(hasWb&&hasOz) return;                       // вместимость есть для обеих площадок
-    const w=wh[s]||{qty:0,wh:{}};
-    let nsk=0,msk=0; Object.entries(w.wh||{}).forEach(([n,q])=>{
-      if(/евросиб/i.test(n)) nsk+=q; else if(/солнечногор/i.test(n)) msk+=q; });
+    const {q,available}=require('../calc/resupply.js').warehouseStock(wh[s]?.wh,RD.warehouse?.date);
     const S=R.sr[s]||{}, RE=R.res[s]||{};
     // насколько это мешает прямо сейчас
-    const why = (RE.need>0 && (w.qty||0)>0) ? 'СРОЧНО: нужно везти, но паллета неизвестна'
+    const why = (RE.need>0 && available>0) ? 'СРОЧНО: нужно везти, но паллета неизвестна'
       : (RE.need>0) ? 'нужно везти, но на складе пусто'
-      : ((w.qty||0)>0) ? 'лежит на складе — понадобится при отгрузке'
+      : (available>0) ? 'лежит на складе — понадобится при отгрузке'
       : ((S.spd||0)>0) ? 'продаётся, склад пуст'
       : 'нет остатка и продаж';
-    const rank = (RE.need>0 && (w.qty||0)>0) ? 0 : (RE.need>0? 1 : ((w.qty||0)>0? 2 : ((S.spd||0)>0? 3 : 4)));
+    const rank = (RE.need>0 && available>0) ? 0 : (RE.need>0? 1 : (available>0? 2 : ((S.spd||0)>0? 3 : 4)));
     rows.push({s, why, rank, name:S.name||nm[s]||'', cat:S.cat||cat[s]||'', sku:S.sku||sku[s]||'',
       onOz:ozSet.has(s)?'да':'нет',
-      whAll:w.qty||0, nsk, msk, stockWb:S.wb||0, stockOz:S.oz||0,
+      whAll:available, fbs:q.nsk1, shlp:q.shlp, stockWb:S.wb||0, stockOz:S.oz||0,
       spd:S.spd||0, need:RE.need||0, ship:RE.ship||0,
       palWb:hasWb? v.wb : '', palOz:hasOz? v.oz : ''});
   });
@@ -94,11 +92,11 @@ if(!CODE){ console.error('Задайте WB_CODE в окружении для з
   rows.sort((a,b)=> (a.rank-b.rank) || (b.need-a.need) || (b.whAll-a.whAll) || (b.spd-a.spd));
 
   const head=["Важность","Код 1С","Артикул ВБ","Наименование","Категория","Есть на Ozon",
-    "Свой склад всего, шт","Склад Нск, шт","Склад Мск, шт","Остаток ВБ, шт","Остаток Ozon, шт",
+    "Доступно для подсорта, шт","FBS, шт","Склад ШЛП, шт","Остаток ВБ, шт","Остаток Ozon, шт",
     "Продаж/дн (обе площадки)","Нужно подсортить, шт","Отгружаем сейчас, шт",
     "ПАЛЛЕТА ВБ, шт (заполнить)","ПАЛЛЕТА OZON, шт (заполнить)"];
   const data=[head];
-  rows.forEach(r=>data.push([r.why,r.s,r.sku,r.name,r.cat,r.onOz,r.whAll,r.nsk,r.msk,
+  rows.forEach(r=>data.push([r.why,r.s,r.sku,r.name,r.cat,r.onOz,r.whAll,r.fbs,r.shlp,
     r.stockWb,r.stockOz,+r.spd.toFixed(2),r.need,r.ship,r.palWb,r.palOz]));
   const sh=XLSX.utils.aoa_to_sheet(data);
   sh['!cols']=[{wch:40},{wch:10},{wch:13},{wch:46},{wch:20},{wch:13},{wch:20},{wch:15},{wch:15},

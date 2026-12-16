@@ -45,6 +45,9 @@ function ownSeries(RD){
     const put=src=>Object.entries(src||{}).forEach(([s,v])=>Object.entries((v&&v.wh)||{}).forEach(([w,q])=>{ (cur[w]=cur[w]||{})[s]=((cur[w]||{})[s]||0)+q; }));
     put(h.bySup); put(x);
     const known=new Set([...Object.keys(h.byWh||{}),...Object.keys(cur)]);
+    // С 16.12 загрузчик сам сохраняет действующие склады при частичной выгрузке.
+    // Клин, Солнечногорск и прежний «Евросиб (МП)» не должны вернуться из истории.
+    if(d>='2026-12-16' && H[d]) for(const w of Object.keys(last)) delete last[w];
     known.forEach(w=>{ last[w]=cur[w]||{}; });
     const tot={}; Object.values(last).forEach(m=>Object.entries(m).forEach(([s,q])=>{ tot[s]=(tot[s]||0)+q; }));
     at[d]=tot;
@@ -123,7 +126,11 @@ function computeArrivals(RD){
     const from=list.map(x=>x.since).sort()[0];
     for(let i=1;i<ds.length;i++){
       const d0=ds[i-1], d=ds[i]; if(d0<from) continue;
-      const dl=(ser.at[d][sup]||0)-(ser.at[d0][sup]||0); if(dl<=0) continue;
+      // Первый срез ШЛП отражает смену перечня складов. Начальный остаток уже есть в наличии,
+      // но его нельзя списывать с открытых заказов фабрике. Со второго среза сравниваем как обычно.
+      const opening=d0<'2026-12-16' && d>='2026-12-16' ?
+        (RD.whHistory?.[d]?.bySup?.[sup]?.wh?.['Склад ШЛП']||0)+(RD.prodStockHist?.[d]?.[sup]?.wh?.['Склад ШЛП']||0) : 0;
+      const dl=(ser.at[d][sup]||0)-opening-(ser.at[d0][sup]||0); if(dl<=0) continue;
       const elig=list.filter(x=>x.since<=d0 && x.ref.got<x.qty);
       const open=elig.reduce((a,x)=>a+x.qty-x.ref.got,0);
       if(dl<Math.max(RECEIPT_MIN, RECEIPT_SHARE*open)) continue;          // возвраты, пересорт — шум

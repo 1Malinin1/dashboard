@@ -11,8 +11,8 @@
      R.truckPlan(rows) · R.mpStats(mp) · R.buyoutInfo(mp) · R.buyoutOf(mp,sku,fallback) · R.klinBySup() · R.ozAssignedBySup()
      Resupply.whKey(имя склада) · Resupply.ozTransitEff(карточка, назначено) — от данных не зависят.
 
-   ПРАВИЛА (ПРАВИЛА.md ЗАП-08, ЗАП-11, ЗАП-13; подробности — справочник/склад-и-подсорт.md и комментарии ниже):
-   направления ВБ FBO и Ozon «Москва и МО» / «Казань / НН»; склады-источники Клин → Евросиб → Нск-1 → Москва;
+   ПРАВИЛА (ПРАВИЛА.md ЗАП-35, ЗАП-11, ЗАП-13; подробности — справочник/склад-и-подсорт.md и комментарии ниже):
+   направления ВБ FBO и Ozon «Москва и МО» / «Казань / НН». Сначала ШЛП, чтобы сохранить запас прямых продаж FBS.
    база — 180 дней запаса, сначала Ozon (по уровню воды), потом ВБ; машина — один склад на одно направление,
    ровно 33 паллеты и ≤ 6 кодов; добор только при базе ≥ 20 паллет товаром с запасом ≤ 240 дней. */
 (function (root) {
@@ -24,14 +24,16 @@
   const TOPUP_MIN_BASE = 20, TOPUP_MAX_DAYS = 240, RESUP_URGENT_DAYS = 10;
   const PALLETS_PER_TRUCK = 33, MAX_CODES_PER_TRUCK = 6;
   const BUYOUT_HOLD = 7, BUYOUT_WIN = 14, BUYOUT_MIN_ORD = 10;
-  const RESUP_WH = ["klin", "nsk2", "nsk1", "msk"];
+  const RESUP_WH = ["shlp", "nsk1"];
+  const currentWarehouses = date => !date || date >= "2026-12-16";
+  const sourcesFor = date => currentWarehouses(date) ? RESUP_WH : ["klin", "nsk2", "nsk1", "msk"];
   const RESUP_DIRS = [
     {key:"oMsk",mp:"ozon",name:"Ozon · Москва и МО",short:"Москва",re:/москв|воронеж|ярослав|твер|петербург|ростов|краснодар/i},
     {key:"oKzn",mp:"ozon",name:"Ozon · Казань / Нижний Новгород",short:"Казань/НН",re:/казан|нижн|самар|уфа|оренбург|пермь|саратов/i},
     {key:"wFbo",mp:"wb",name:"Wildberries · FBO",short:"ВБ FBO"}];
   const RESUP_OZ = ["oMsk", "oKzn"];
   const RESUP_DIR_BY = {}; RESUP_DIRS.forEach(d => RESUP_DIR_BY[d.key] = d);
-  const RESUP_WH_SHORT = {klin:"Клин",nsk2:"Евросиб",nsk1:"Нск-FBS",msk:"Мск"};
+  const RESUP_WH_SHORT = {shlp:"Склад ШЛП",nsk1:"FBS",klin:"Клин",nsk2:"Евросиб",msk:"Мск"};
   const RESUP_RANK = {urgent:0,need:1,nostock:2,ok:3};
 
   function addDays(dateStr,n){ const d=new Date(dateStr+"T00:00:00Z"); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); }
@@ -44,21 +46,29 @@
   if(/(озон|ozon)/i.test(s) && /сфо/i.test(s)) return "ozsfo";
   if(/(озон|ozon)/i.test(s) && /цфо/i.test(s)) return "ozcfo";
   if(/клин/i.test(s)) return "klin";
-  if(/(^|\W)fbs(\W|$)|фбс/i.test(s)) return "nsk1";
-  /* ЕВРОСИБ — РОЗНИЦА (ЗАП-19, продавец 09–10.11.2026: «то что свободно я больше не трогаю»; партия при приходе —
-     30–40% рознице, остальное резервирует и отгружает на ВБ/Ozon). Свой ключ `retail`: НИ ОДНА сумма для маркетплейсов
-     его не берёт (подсорт, план для репрайсера, «Запас и темп», «Всего», сигнал заказа). Показывается справочно. */
-  if(/евросиб/i.test(s) && /\(мп\)/i.test(s)) return "nsk2";   // Евросиб у товара «WB» (только маркетплейсы) — не розница
+  if(/^(?:склад\s+)?шлп$/i.test(s.trim())) return "shlp";
   if(/евросиб/i.test(s)) return "retail";
+  if(/(^|\W)fbs(\W|$)|фбс/i.test(s)) return "nsk1";
   if(/солнечногор|москв|(^|\W)мск(\W|$)/i.test(s)) return "msk";
   if(/новосиб|(^|\W)нск(\W|$)/i.test(s)) return "nsk2";
   return "other"; }
-  // «в пути на Ozon» = в поставках в пути + max(в заявках, виртуальный склад) — одна партия в двух отчётах (13.10.2026)
-  // Свободный общий склад для новых поставок по ЗАП-31.
-  function sharedFreeStock(wh){
-    return Object.entries(wh || {}).reduce((sum,[name,qty]) =>
-      /^СХ\s+Солнечногорск$/i.test(name.trim()) ? sum + qty : sum, 0);
+  // Раскладка из свободного остатка 1С. Старые названия нужны для просмотра истории и срезов до ЗАП-35.
+  function warehouseStock(wh, date){
+    const q={msk:0,nsk1:0,nsk2:0,shlp:0,klin:0,ozsfo:0,ozcfo:0,retail:0,other:0};
+    let sx=0;
+    for(const [name,value] of Object.entries(wh||{})){
+      const qty=Number(value)||0;
+      q[whKey(name)]+=qty;
+      if(/^СХ\s+Солнечногорск$/i.test(name.trim())) sx+=qty;
+    }
+    const current=currentWarehouses(date), extra=date==="2026-12-03";
+    const shared=current ? q.shlp+q.nsk1 : sx;
+    const sourceFree={shlp:current?q.shlp:0,nsk1:current||extra?q.nsk1:0,klin:current?0:q.klin,msk:current?0:sx,nsk2:0};
+    const wbFree=shared+sourceFree.klin, ozFree=shared+(extra?q.nsk1+q.klin:0);
+    return {q,shared,sourceFree,wbFree,ozFree,available:wbFree+(extra?q.nsk1:0)};
   }
+  function sharedFreeStock(wh,date){ return warehouseStock(wh,date).shared; }
+  // В пути на Ozon = в поставках в пути + max(в заявках, виртуальный склад).
   function ozTransitEff(card, assigned){
   const tot=(card&&card.ozTransit)||0;
   const split=card && card.ozReq!=null && card.ozWay!=null;
@@ -93,6 +103,8 @@
 
   function create(RD, opts){
     opts = opts || {};
+    const date=RD?.warehouse?.date, current=currentWarehouses(date);
+    const RESUP_WH=sourcesFor(date);
     const RETAIL_RESERVE = opts.retailReserve || 0;                       // розничный резерв отменён 18.10.2026 (ЗАП-04)
     const WB_FBO_SUPPLY = opts.wbFboSupply !== false;                     // поставки на ВБ FBO идут (21.09.2026)
     const facCode = opts.facCode || (() => "");
@@ -279,20 +291,16 @@
       // ЗАП-33: разрешение на два дополнительных склада дано для этого среза.
       const extraOz=RD.warehouse?.date==="2026-12-03";
       const daysOf=(cov,spd)=> spd>0? cov/spd : (cov>0? Infinity : 0);
-      const mkD=(spd,cov)=>({spd,cov,need:0,ship:0,pal:{klin:0,nsk2:0,nsk1:0,msk:0},pcs:{klin:0,nsk2:0,nsk1:0,msk:0},
+      const empty=()=>({shlp:0,klin:0,nsk2:0,nsk1:0,msk:0});
+      const mkD=(spd,cov)=>({spd,cov,need:0,ship:0,pal:empty(),pcs:empty(),
         topUp:0,roll:0,days:daysOf(cov,spd)});
       const all=sups.map(sup=>{
         const w=W[sup]||zero, o=O[sup]||zero;
         const have=wh[sup]||{qty:0,wb:0,oz:0};
-        const whB=have.wh||{}; const wq={msk:0,nsk1:0,nsk2:0,klin:0,ozsfo:0,ozcfo:0,retail:0,other:0};
-        Object.entries(whB).forEach(([n,q])=>{ wq[whKey(n)]+=q; });
+        const whB=have.wh||{};
+        const {q:wq,sourceFree,wbFree,ozFree,available:haveTotal}=warehouseStock(whB,date);
         const whMsk=wq.msk, whNsk1=wq.nsk1, whNsk2=wq.nsk2, whKlin=wq.klin, whOther=wq.other;
         const whOzS=wq.ozsfo, whOzC=wq.ozcfo, whOzAsg=whOzS+whOzC;
-        /* `haveTotal` — то, что РЕАЛЬНО можно отгрузить: весь склад МИНУС виртуальные склады Ozon (товар
-           уже назначен на Ozon). Клин с 27.10.2026 — обычный склад-источник (ЗАП-08), он в отгрузке. */
-        const shared=sharedFreeStock(whB);
-        const haveTotal=shared+whKlin+(extraOz?whNsk1:0);
-        const sourceFree={klin:whKlin, nsk2:0, nsk1:extraOz?whNsk1:0, msk:shared};
         // Розничный резерв (RETAIL_RESERVE, сейчас 0): сначала Евросиб, недостающее — Нск-1
         const holdNsk2=Math.min(whNsk2,RETAIL_RESERVE);
         const holdNsk1=Math.min(whNsk1,Math.max(0,RETAIL_RESERVE-whNsk2));
@@ -300,8 +308,7 @@
         const retailHold=holdNsk2+holdNsk1;
         const haveShip=haveTotal;
         // товара на площадке нет и продаж нет → стартовая партия (иначе новинки не поехали бы никогда)
-        const isLaunchW = WB_FBO_SUPPLY && w.spd<=0 && w.covered<=0 && shared+whKlin>0;
-        const ozFree=shared+(extraOz?whKlin+whNsk1:0);
+        const isLaunchW = WB_FBO_SUPPLY && w.spd<=0 && w.covered<=0 && wbFree>0;
         const isLaunchO = ozSet.has(sup) && o.spd<=0 && o.covered<=0 && ozFree>0;
         const P=(RD&&RD.pallets&&RD.pallets.bySup&&RD.pallets.bySup[sup])||null;
         const palOz=P? (P.oz||0):0, palWb=P? (P.wb||0):0;
@@ -316,12 +323,12 @@
           contQty:contBySup[sup]||0,
           wSpd:w.spd, wCov:w.covered, wStock:w.stock, wTransit:w.transit, wDays:w.days,
           oSpd:o.spd, oCov:o.covered, oStock:o.stock, oTransit:o.transit, oDays:o.days,
-          have:(split? have.wb+have.oz : haveTotal), haveShip, sourceFree, ozFree, retailHold, availNsk1, availNsk2,
+          have:(split? have.wb+have.oz : haveTotal), haveShip, sourceFree, wbFree, ozFree, whShlp:wq.shlp, retailHold, availNsk1, availNsk2,
           haveWb:have.wb, haveOz:have.oz, split,
           whBy:whB, whMsk, whNsk:whNsk1+whNsk2, whNsk1, whNsk2, whKlin, whOzS, whOzC, whOzAsg, whOther, whRetail:wq.retail,
           china:(chinaBy[sup]||0), onOrder:(orderBy[sup]||0),
           palOz, palWb, isLaunchO, isLaunchW, ozOutShare:sp.outShare, noPal:false,
-          pool:{...sourceFree,klin:extraOz?whKlin:0}, hold:{klin:0,nsk2:0,nsk1:0,msk:0}, D,
+          pool:{...sourceFree,klin:extraOz?whKlin:0}, hold:empty(), D,
           move:0, moveNeed:0};
       });
       const capOf=(r,k)=> k==="wFbo"? r.palWb : r.palOz;
@@ -353,16 +360,16 @@
       });
       const plan=[];
       topUpTrucks(all, RESUP_OZ, plan);
-      if(!extraOz) all.forEach(r=>{ r.pool.klin=r.whKlin; });
+      if(!current&&!extraOz) all.forEach(r=>{ r.pool.klin=r.whKlin; });
       // ---- ВБ FBO — из того, что осталось после Ozon; товар несобравшихся машин Ozon держим за Ozon ----
       all.forEach(r=>RESUP_WH.forEach(w=>{ r.hold[w]=Math.min(r.hold[w],r.pool[w]); r.pool[w]-=r.hold[w]; }));
-      const fbsAfterOz=all.map(r=>r.pool.nsk1);
-      all.forEach(r=>{ r.pool.nsk1=0; });
+      const fbsAfterOz=extraOz?all.map(r=>r.pool.nsk1):null;
+      if(extraOz) all.forEach(r=>{ r.pool.nsk1=0; });
       all.forEach(r=>{ const d=r.D.wFbo;
         d.need = !WB_FBO_SUPPLY? 0 : (r.isLaunchW? Math.min(LAUNCH_QTY,r.haveShip) : Math.max(0,Math.ceil(d.spd*RESUPPLY_DAYS-d.cov)));
         take(r,"wFbo",d.need); });
       topUpTrucks(all, ["wFbo"], plan);
-      all.forEach((r,i)=>{ r.pool.nsk1=fbsAfterOz[i]; });
+      if(extraOz) all.forEach((r,i)=>{ r.pool.nsk1=fbsAfterOz[i]; });
       all.forEach(r=>RESUP_WH.forEach(w=>{ r.pool[w]+=r.hold[w]; }));
       plan.sort((a,b)=>(a.mp==="wb")-(b.mp==="wb") || b.total-a.total);
       // ---- поля строки, которые читают таблица, выгрузка и «Рекомендации» ----
@@ -372,13 +379,15 @@
         r.needW=wf.need; r.shipW=wf.ship; r.topUpW=wf.topUp; r.rollW=wf.roll;
         r.oKlin=sumW(o1,o2,"klin"); r.oNsk2=sumW(o1,o2,"nsk2"); r.oNsk1=sumW(o1,o2,"nsk1"); r.oMsk=sumW(o1,o2,"msk");
         r.wKlin=wf.pal.klin; r.wNsk2=wf.pal.nsk2; r.wNsk1=wf.pal.nsk1; r.wMsk=wf.pal.msk;
-        r.palShipO=r.oKlin+r.oNsk2+r.oNsk1+r.oMsk; r.palShipW=r.wKlin+r.wNsk2+r.wNsk1+r.wMsk;
+        r.oShlp=sumW(o1,o2,"shlp"); r.wShlp=wf.pal.shlp;
+        r.palShipO=r.oShlp+r.oKlin+r.oNsk2+r.oNsk1+r.oMsk; r.palShipW=r.wShlp+r.wKlin+r.wNsk2+r.wNsk1+r.wMsk;
         const used=w=>r.D.oMsk.pal[w]*r.palOz+r.D.oKzn.pal[w]*r.palOz+wf.pal[w]*r.palWb
           +r.D.oMsk.pcs[w]+r.D.oKzn.pcs[w]+wf.pcs[w];
         r.usedKlin=used("klin"); r.usedNsk2=used("nsk2"); r.usedNsk1=used("nsk1"); r.usedMsk=used("msk");
+        r.usedShlp=used("shlp");
         r.holdOz=RESUP_WH.reduce((a,w)=>a+r.hold[w],0);
-        // ПОКРЫТИЕ ВБ С FBS (справочно): что осталось на Москве и Нск-1 после отгрузок
-        r.nsk1Free=Math.max(0,r.whNsk1-r.usedNsk1); r.mskFree=Math.max(0,r.whMsk-r.usedMsk);
+        // ШЛП отгружает на МП, но не заявлен как склад прямых продаж FBS.
+        r.nsk1Free=Math.max(0,r.whNsk1-r.usedNsk1-(current?r.hold.nsk1:0)); r.mskFree=current?0:Math.max(0,r.whMsk-r.usedMsk);
         r.wbFbsFree=r.mskFree+r.nsk1Free; r.wCovAll=r.wCov+r.wbFbsFree;
         r.wDaysAll=r.wSpd>0? r.wCovAll/r.wSpd : (r.wCovAll>0? Infinity:0);
         r.nsk1Days=r.wSpd>0? r.nsk1Free/r.wSpd : (r.nsk1Free>0? Infinity:0);
@@ -386,7 +395,7 @@
           ? ("нет на "+[r.isLaunchO?"Озоне":"",r.isLaunchW?"ВБ":""].filter(Boolean).join(" и ")+" — стартовая партия") : "";
         r.palNote=!(RD&&RD.pallets&&RD.pallets.bySup&&RD.pallets.bySup[r.sup])? "нет данных о паллете"
           : (r.needO>0&&r.palOz>0&&r.needO<r.palOz) ? "нужно меньше паллеты"
-          : (r.needO>0&&(r.whNsk1+r.whNsk2+r.whMsk+r.whKlin)>0&&r.palShipO===0&&!r.rollO) ? "на складе меньше паллеты" : "";
+          : (r.needO>0&&r.ozFree>0&&r.palShipO===0&&!r.rollO) ? "на складе меньше паллеты" : "";
         r.ship=r.shipW+r.shipO;
         r.rest=Math.max(0,r.haveShip-r.ship);
         r.daysAfterW=r.wSpd>0? (r.wCov+r.shipW)/r.wSpd : (r.wCov+r.shipW>0? Infinity:0);
@@ -395,7 +404,7 @@
         // статус: «Нет на складе» — нужно, а отгружать нечего (назначенное на Ozon и резерв не в счёт)
         const mkSt=(nd,days,hv)=> nd<=0? "ok" : (hv<=0? "nostock" : (days<RESUP_URGENT_DAYS? "urgent":"need"));
         r.stO=mkSt(r.needO,r.oDays,r.split?r.haveOz:r.ozFree);
-        r.stW=mkSt(r.needW,r.wDays,r.split?r.haveWb:r.sourceFree.msk+r.whKlin);
+        r.stW=mkSt(r.needW,r.wDays,r.split?r.haveWb:r.wbFree);
         r.status=RESUP_RANK[r.stW]<RESUP_RANK[r.stO]? r.stW : r.stO;
       });
       const out=all.filter(r=> r.needW>0 || r.needO>0 || r.have>0 || r.china>0 || r.onOrder>0 );
@@ -665,7 +674,7 @@
       resupplyRows, truckItems, packTrucks, truckConsolidate, truckPlanEntry, topUpTrucks, truckFill, truckPlan };
   }
 
-  const api = { create, sharedFreeStock, whKey, ozTransitEff, buyoutFromFunnel, addDays, resupDirOf,
+  const api = { create, warehouseStock, sharedFreeStock, currentWarehouses, sourcesFor, whKey, ozTransitEff, buyoutFromFunnel, addDays, resupDirOf,
     RESUPPLY_DAYS, LAUNCH_QTY, NSK2_MIN_TAKE, TOPUP_MIN_BASE, TOPUP_MAX_DAYS, RESUP_URGENT_DAYS, PALLETS_PER_TRUCK,
     MAX_CODES_PER_TRUCK, BUYOUT_HOLD, BUYOUT_WIN, BUYOUT_MIN_ORD, RESUP_WH, RESUP_DIRS, RESUP_OZ, RESUP_DIR_BY,
     RESUP_WH_SHORT, RESUP_RANK };

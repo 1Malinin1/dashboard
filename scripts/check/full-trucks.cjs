@@ -29,6 +29,15 @@ function checkWorkbook(wb, mp, plan, calculatedRows) {
   const table = rows('Подсорт');
   assert.ok(table.length >= 3 && table.at(-1)[0] === 'ИТОГО', 'Строки и итоги подсорта ' + mp);
   for (const field of ['Код 1С', 'Код фабрики', 'Останется на складе']) assert.ok(table[0].includes(field), field);
+  const headers=['FBS: свободно, шт','Склад ШЛП: свободно, шт','Евросиб (розница), шт',
+    'Ozon СФО: назначено, шт','Ozon ЦФО: назначено, шт','Свободно на разрешённых складах, шт'];
+  const cols=headers.map(h=>table[0].indexOf(h));
+  assert.ok(cols.every(i=>i>=0),'Нет складов в подсорте '+mp);
+  const byCode=new Map(calculatedRows.map(r=>[String(r.sup),r.stock]));
+  for(const row of table.slice(1,-1)){
+    const stock=byCode.get(String(row[0]));
+    assert.deepEqual(cols.map(i=>Number(row[i])),stock,'Склады в XLSX '+mp+' '+row[0]);
+  }
   assert.equal(table[0].includes('Артикул ВБ'), mp !== 'ozon');
   assert.equal(table[0].includes('Артикул Ozon'), mp !== 'wb');
   const codes = table.slice(1, -1).map(row => String(row[0]));
@@ -136,7 +145,10 @@ async function checkTrucks(url, dir) {
       Object.keys(pp).forEach(k => F('B', 'код плана не в строках ' + k));
       // C — склад: взято ≤ можно, штуки = паллеты × вместимость + штучно
       rows.forEach(r => {
-        const can = { klin: r.whKlin, nsk2: r.availNsk2, nsk1: r.availNsk1, msk: r.whMsk };
+        const can = { shlp:r.whShlp, klin:r.whKlin, nsk2:0, nsk1:r.whNsk1, msk:r.whMsk };
+        if (Resupply.currentWarehouses(RD.warehouse.date) &&
+            (r.haveShip !== r.whNsk1 + r.whShlp || r.wbFree !== r.haveShip || r.ozFree !== r.haveShip ||
+             r.usedKlin || r.usedNsk2 || r.usedMsk)) F('C', r.sup + ' неверный состав складов');
         RESUP_WH.forEach(w => { const used = RESUP_DIRS.reduce((a, d) => a + r.D[d.key].pal[w] * capOf(r, d.key) + r.D[d.key].pcs[w], 0);
           if (used > can[w]) F('C', r.sup + ' ' + w + ' взято ' + used + ' > ' + can[w]); });
         RESUP_DIRS.forEach(d => { const x = r.D[d.key];
@@ -161,7 +173,7 @@ async function checkTrucks(url, dir) {
       const h = rs => rs.reduce((a, r) => a + r.shipO * 7 + r.shipW * 13 + (r.topUpO || 0) * 3 + (r.rollO || 0) * 5 + (r.rollW || 0) * 11 + r.D.oKzn.ship * 17, 0);
       if (h(rows) !== h(r2)) F('G', 'расчёт не детерминирован');
       return { fails, trucks, dropped,
-        rows: rows._allRows.map(r => ({ sup: r.sup, d: Object.fromEntries(RESUP_DIRS.map(d => [d.key, { need: r.D[d.key].need, ship: r.D[d.key].ship,
+        rows: rows._allRows.map(r => ({ sup: r.sup, stock:[r.whNsk1,r.whShlp,r.whRetail,r.whOzS,r.whOzC,r.haveShip], d: Object.fromEntries(RESUP_DIRS.map(d => [d.key, { need: r.D[d.key].need, ship: r.D[d.key].ship,
           top: r.D[d.key].topUp, roll: r.D[d.key].roll, pal: r.D[d.key].pal, pcs: r.D[d.key].pcs }])), hold: r.hold, rest: r.rest })),
         xlsxPlan: plan.map(p => ({ mp: p.mp, warehouse: p.wh, direction: p.dirName || (p.mp === "ozon" ? "Ozon" : "Wildberries"),
           trucks: p.trucks.map(t => t.items.map(it => [String(it.sup), it.pal, it.pal * (it.cap || 0), bySup[it.sup].sourceFree[p.whKey]])),

@@ -2176,7 +2176,7 @@
      scripts/stamp-build.cjs (git-хук) по содержимому файла: изменился расчёт — меняется адрес и build страницы. -->
 <script src="calc/ozon-fin.js?v=02c39a41fd"></script>
 <script src="calc/settlements.js?v=452ba7a2ec"></script>
-<script src="calc/resupply.js?v=a21c9943c1"></script>
+<script src="calc/resupply.js?v=c29cb0f813"></script>
 <script>
 /* =========================================================================
    ФОРМАТ ЧИСЕЛ
@@ -2816,42 +2816,21 @@ let turnSortState={key:"status",dir:1};
 let turnView="reorder";   // reorder | months | buyPeak | buyAvg | resupply
 // Подсорт: база — довести запас на направлении до стольких дней продаж (6 месяцев, ЗАП-13; до 27.10.2026 было 30).
 const RESUPPLY_DAYS=Resupply.RESUPPLY_DAYS;   // значение и правило — calc/resupply.js
-/* СВОИ СКЛАДЫ И МАРШРУТЫ — с 27.10.2026 по ЗАП-08/11/13 (см. шапку `resupplyRows`). Все четыре склада
-   (Клин, Евросиб, Нск-1, Москва «СХ + РЦ Солнечногорск» — продавец 27.10: одно место, «оставляем как есть»)
-   отгружают на обе площадки; машина собирается с ОДНОГО склада на ОДНО направление. История: 27.08–21.09
-   поставок на ВБ FBO не было, до 21.09 Москва не отгружала, до 27.10 Клин считался «уже назначенным на ВБ». */
-const WH_MSK="СХ Солнечногорск", WH_NSK1="Склад FBS", WH_NSK2="Склад Евросиб";
-/* `wbFbo`/`ozon` — куда склад ОТГРУЖАЕТ, `fbs` — продаётся ли с него покупателю напрямую.
-   У «РВБ Клин» это разные вещи: отгружать на ВБ FBO он умеет, а FBS с него нет. */
+/* Подсорт с 16.12.2026 по ЗАП-35. Для прямой продажи FBS учитываем только склад FBS. */
 const WHS=[
-  {key:"msk", short:"Мск", label:"Москва (СХ Солнечногорск)", fbs:true,  ozon:true, wbFbo:true},
-  {key:"nsk1",short:"Нск-FBS", label:"Новосибирск-1 (Склад FBS)", fbs:true,  ozon:true, wbFbo:true},
-  {key:"nsk2",short:"Нск-2", label:"Новосибирск-2 (прочий склад)", fbs:false, ozon:true, wbFbo:true},
-  /* ЕВРОСИБ — РОЗНИЦА (ЗАП-19, продавец 09–10.11.2026): свободный остаток Евросиба — товар розничных магазинов
-     (30–40% каждой партии), на маркетплейсы с него не отгружаем, в расчёты МП он не входит нигде. Ключ `retail`
-     даёт `Resupply.whKey`; показываем справочно («Остатки», «Оборачиваемость», «Разбор товара»). */
+  {key:"nsk1",short:"FBS",label:"FBS",fbs:true,ozon:true,wbFbo:true},
+  {key:"shlp",short:"Склад ШЛП",label:"Склад ШЛП",fbs:false,ozon:true,wbFbo:true},
   {key:"retail",short:"Евросиб (розница)", label:"Склад Евросиб — розница, в расчёт маркетплейсов не идёт", fbs:false, ozon:false, wbFbo:false},
-  {key:"klin",short:"Клин", label:"РВБ Клин", fbs:false, ozon:true, wbFbo:true},   // с 27.10.2026 — склад-источник на обе площадки (ЗАП-08)
-  /* ВИРТУАЛЬНЫЕ СКЛАДЫ «НАЗНАЧЕНО НА OZON» (13.10.2026, объяснение продавца: «я когда
-     распределяю контейнера, некоторое кол-во сразу распределяю на озон, и он перемещается
-     на эти виртуальные два склада, позже они едут согласно этому направлению»).
-     Это та же сущность, что «РВБ Клин», только направление Ozon и уже выбран округ.
-     Поэтому ни отгружать (`ozon:false`), ни продавать по FBS (`fbs:false`) с них нельзя:
-     товар уже распоряжён, он идёт в покрытие Ozon как «в пути». */
+  // СФО и ЦФО показываем по отдельности. Повторно распределять их нельзя.
   {key:"ozsfo",short:"Ozon СФО", label:"Ozon СФО (назначено к отправке на Ozon)", fbs:false, ozon:false, wbFbo:false},
   {key:"ozcfo",short:"Ozon ЦФО", label:"Ozon ЦФО (назначено к отправке на Ozon)", fbs:false, ozon:false, wbFbo:false}
 ];
 const WH_BY_KEY={}; WHS.forEach(w=>WH_BY_KEY[w.key]=w);
-/* Порядок проверок важен: явное «FBS» сильнее города, иначе склад «FBS Новосибирск»
-   уехал бы в Евросиб и два новосибирских склада слиплись бы в один.
-   «РВБ Клин» проверяем ПЕРВЫМ и ИМЕННО по слову «Клин»: общее `/рвб/` поймало бы
-   «Склад РВБ ПФО», а это баг выгрузки 1С, который продавец велел не считать (31.08.2026). */
+function ownStock(wh){ return Resupply.warehouseStock(wh,RD?.warehouse?.date); }
 function whKey(n){ return Resupply.whKey(n); }
 // сколько у кода лежит в рознице (Евросиб, ЗАП-19) — вычитается из «весь свой склад» во всех расчётах МП
 function whRetailOf(row){ let q=0; Object.entries((row&&row.wh)||{}).forEach(([n,v])=>{ if(whKey(n)==="retail") q+=v; }); return q; }
-/* СКЛАДЫ-ИСТОЧНИКИ ОТГРУЗКИ и порядок их разбора — `RESUP_WH` в блоке подсорта (Клин, Евросиб, Нск-1,
-   Москва). До 27.10.2026 Клин сюда не входил («товар уже назначен на ВБ», решение 05.10) — ОТМЕНЕНО ЗАП-08. */
-/* Сколько лежит на «РВБ Клин» по коду 1С (справочно: колонки и разбивки по складам). */
+// Клин нужен только для истории.
 let _klinCache=null;   // не используется: кеш внутри calc/resupply.js (оставлено для старых сбросов)
 function klinBySup(){ return rsCalc().klinBySup(); }
 /* Сколько по коду 1С лежит на виртуальных складах Ozon (СФО + ЦФО) — то же назначение,
@@ -2883,49 +2862,15 @@ function ozAssignedBySup(){ return rsCalc().ozAssignedBySup(); }
    У карточки без разделения (старый снимок) считаем `ozReq = ozTransit`, `ozWay = 0` —
    то есть осторожный `max`, без задвоения. */
 function ozTransitEff(card, assigned){ return Resupply.ozTransitEff(card, assigned); }
-/* ПОСТАВКИ НА ВБ FBO СНОВА ИДУТ (правило продавца 21.09.2026, отменяет запрет от 27.08).
-   Дословно: «я могу отправить с Евросиба так же товар на Ozon и на вб Fbo». Тогда же снят
-   запрет «Москва на Ozon не отгружает» (он стоял с 11.09 из-за технических неполадок) —
-   на вопрос «Москва на Ozon по-прежнему нельзя?» ответ был «уже можно».
-   Итог: ВСЕ ТРИ склада отгружают на ОБЕ площадки. Порядок разбора — Евросиб → Нск-1 →
-   Москва (Москву и Нск-1 бережём: с них уходит FBS на Wildberries), сначала закрывается
-   Ozon целиком, остатком — ВБ FBO. Порядок площадок задал продавец. */
+// Направления и порядок платформ сохранены.
 const WB_FBO_SUPPLY=true;
-/* НА ЕВРОСИБЕ ПОЗИЦИИ С ОСТАТКОМ МЕНЬШЕ 100 ШТ НЕ БЕРЁМ (правило продавца 21.09.2026:
-   «если на нем по каким то позициям товара меньше чем 100, то эти позиции не берем»).
-   Порог только у Евросиба — у Нск-1 и Москвы его нет. */
+// Совместимость с проверками архивных срезов.
 const NSK2_MIN_TAKE=Resupply.NSK2_MIN_TAKE;
-/* РОЗНИЧНЫЙ РЕЗЕРВ — ОТМЕНЁН 18.10.2026 (правило ЗАП-04 вместо ЗАП-01), поэтому RETAIL_RESERVE=0.
-   Продавец: «то что я тебе скидываю уже является свободным остатком… то что остаётся на розницу уже
-   разъехалось, как только что-то поменяется по новым приходам я тебе дам знать». Выгрузка складов из 1С —
-   это УЖЕ свободный остаток, вычитать из неё ещё 250 шт значило держать товар, которого нет. Механизм
-   оставлен: вернётся резерв — поставить число здесь и в scripts/resupply-report.cjs.
-   Как было до 18.10 (для понимания кода): РЕЗЕРВ 250 ШТ НА АРТИКУЛ, ОБЩИЙ ДЛЯ ДВУХ НОВОСИБИРСКИХ СКЛАДОВ
-   (08.10.2026). Евросиб — склад розничных магазинов: с него берём только то, что сверх 250 шт;
-   если на Евросибе меньше 250, недостающее до 250 держим на Нск-1 (Склад FBS) — «розница =
-   250шт (FBS + Евросиб), остальное нам нужно развезти на маркетплейсы».
-     своб.Евросиб = max(0, Евросиб − 250); держим на FBS = max(0, 250 − Евросиб);
-     своб.FBS = max(0, FBS − держим). Москвы резерв не касается.
-   До 15.10.2026 правило жило только в памятке, и подсорт забирал Евросиб почти в ноль.
-   Значение живёт здесь, правило применяет calc/resupply.js (опция retailReserve). */
+// Ведомость 1С уже содержит свободный остаток.
 const RETAIL_RESERVE=0;
-// Нск-1 (FBS) должен держать столько дней продаж ВБ; меньше — сигнал «перемести с Евросиба».
-/* ДВА РАЗНЫХ ВОПРОСА — ДВА РАЗНЫХ СЧЁТА (правило продавца 27.08.2026):
-     · «сколько продавать в день / поднимать или снижать цену» — считается по ВСЕМУ запасу
-       (остаток на складах WB + все свои склады + Ozon), см. вкладку «Запас и темп»;
-     · «что везти с Евросиба на Нск-1» — смотрим ТОЛЬКО на Нск-1: именно с него уходит FBS
-       на Wildberries, и там должно лежать минимум NSK1_MIN_DAYS дней продаж.
-   Как только на Нск-1 остаётся меньше — довозим с Евросиба ровно до этого минимума.
-   Порог 14 дней: пока запаса хватает на две недели, гонять товар между складами незачем. */
+// Историческая настройка.
 const NSK1_MIN_DAYS=14;
-/* ПОКРЫТИЕ ВБ = ОСТАТОК НА СКЛАДАХ WB + СВОЙ FBS-ЗАПАС (решение продавца 27.08.2026).
-   Пока на складах WB что-то лежит — это считается (что будет дальше, пока неизвестно),
-   но продажа идёт и по FBS, то есть товар уходит покупателю прямо с наших складов.
-   СЛОЖНОСТЬ: склад Нск-1 одновременно снабжает Ozon, и один и тот же товар нельзя
-   засчитать дважды. Поэтому сначала закрываем потребность Озона (сперва с Евросиба,
-   недостачу — с Нск-1), и только НЕЗАНЯТЫЙ остаток Нск-1 плюс вся Москва идут в покрытие
-   ВБ. Москва в покрытие входит целиком: она не умеет отгружать на Ozon.
-   Кеш сбрасывается там же, где `_buyoutWin`. */
+// Прямые продажи ВБ доступны с FBS после учёта потребности Ozon.
 let _wbFbsCache=null;
 function wbFbsBySup(){
   if(_wbFbsCache) return _wbFbsCache;
@@ -2933,14 +2878,12 @@ function wbFbsBySup(){
   let O={}; try{ O=OZDATA? mpStats("ozon") : {}; }catch(e){ O={}; }
   const out={};
   Object.keys(wh).forEach(sup=>{
-    const q={msk:0,nsk1:0,nsk2:0,klin:0,ozsfo:0,ozcfo:0,retail:0,other:0};
-    Object.entries(wh[sup].wh||{}).forEach(([n,v])=>{ q[whKey(n)]+=v; });
+    const {q}=ownStock(wh[sup].wh);
     const o=O[sup];
     const ozNeed = (o&&o.spd>0)? Math.max(0, Math.ceil(o.spd*30)-o.covered) : 0;   // прежняя оценка на 30 дней (не подсорт)
-    const ozClaim = Math.max(0, Math.min(q.nsk1, ozNeed-q.nsk2));
-    /* КЛИН В ПОКРЫТИЕ ВБ НЕ ВХОДИТ: по FBS с него не торгуют, товар там ещё не принят
-       в FBO. Он появится в покрытии сам, когда доедет до складов ВБ и попадёт в `wbStock`. */
-    out[sup]={...q, ozClaim, wb:q.msk+Math.max(0,q.nsk1-ozClaim)};
+    const current=Resupply.currentWarehouses(RD.warehouse.date);
+    const ozClaim = Math.max(0, Math.min(q.nsk1, ozNeed-(current?q.shlp:q.nsk2)));
+    out[sup]={...q, ozClaim, wb:(current?0:q.msk)+Math.max(0,q.nsk1-ozClaim)};
   });
   return (_wbFbsCache=out);
 }
@@ -3007,16 +2950,15 @@ function buyoutOf(mp,sku,fallback){ return rsCalc().buyoutOf(mp,sku,fallback); }
    Поэтому подпись называет площадку прямо, а в подсказке — вся картина «где лежит товар». */
 function stockKpi(oz,stockSum,rows){
   const W=(RD&&RD.warehouse)||null, byWh=(W&&W.byWh)||{};
-  let msk=0,nsk=0; Object.entries(byWh).forEach(([n,q])=>{
-    if(/солнечногор/i.test(n)) msk+=q; else if(/евросиб/i.test(n)) nsk+=q; });
+  const {q,available}=ownStock(byWh);
   const transit=rows.reduce((a,r)=>a+((r.covered||0)-(r.stock||0)),0);
   const tip="Это товар, который уже лежит на складах "+(oz?"Ozon":"Wildberries")+" и доступен покупателю.\n"
     +"На "+(oz?"Ozon":"WB")+": "+fmt(stockSum)+" шт"
     +(transit>0? "\nЕдет на "+(oz?"Ozon":"WB")+": "+fmt(transit)+" шт":"")
     +(W? "\n\nВаш склад (не на площадке, на "+fmtDate(W.date)+"):"
-        +"\n  Москва, СХ Солнечногорск: "+fmt(msk)+" шт"
-        +"\n  Новосибирск, Евросиб: "+fmt(nsk)+" шт"
-        +"\n  всего на своём складе: "+fmt(msk+nsk)+" шт"
+        +"\n  FBS "+fmt(q.nsk1)+" шт · Склад ШЛП "+fmt(q.shlp)+" шт"
+        +"\n  Свободно для подсорта "+fmt(available)+" шт"
+        +"\n  Евросиб (розница) "+fmt(q.retail)+" шт · назначено Ozon "+fmt(q.ozsfo+q.ozcfo)+" шт"
         +"\n\nСвой склад в этот KPI НЕ входит — сколько с него отгрузить, показывает «Подсорт со склада»." : "");
   return {lbl:"Остаток на "+(oz?"Ozon":"складах WB")+", шт", val:fmt(stockSum), tip};
 }
@@ -3041,7 +2983,7 @@ function simpleTurnList(){
     /* ПОКРЫТИЕ. У Озона — только то, что на площадке: остаток + его собственные поставки
        в пути; товар с наших складов туда ещё надо отгрузить, поэтому он не считается.
        У ВБ иначе: продажа идёт по FBS прямо со склада, поэтому к остатку на складах WB
-       добавляется свободный FBS-запас (`wbFbsBySup`: вся Москва + незанятый Озоном Нск-1). */
+   добавляется свободный FBS-запас (wbFbsBySup). */
     const stock = oz ? (c.ozStock||0) : (c.wbStock||0);
     const transit = oz ? (c.ozTransit||0) : 0;
     const supCode = catalog1cBySku[c.sku]||c.sku;
@@ -3080,12 +3022,11 @@ function simpleTurnList(){
     const w=whBySup[supCode]||null;
     /* `ozsfo`/`ozcfo` перечислены явно, чтобы товар, уже назначенный на Ozon, НЕ попал
        в «свой склад» и не выглядел доступным к отгрузке (и чтобы не получить NaN). */
-    const wq={msk:0,nsk1:0,nsk2:0,klin:0,ozsfo:0,ozcfo:0,retail:0,other:0};
-    if(w) Object.entries(w.wh||{}).forEach(([n,q])=>{ wq[whKey(n)]+=q; });
+    const {q:wq,available}=ownStock(w?.wh);
     const whMsk=wq.msk, whNsk1=wq.nsk1, whNsk2=wq.nsk2, whKlin=wq.klin, whOther=wq.other, whNsk=whNsk1+whNsk2;
     const whOzAsg=wq.ozsfo+wq.ozcfo;
     return {sku:c.sku,name:c.name,category:c.category,stock,transit,fbs,covered,avgD,buyout,salesPerDay,daysBase,daysLeft,reorder,containers,contQty,status,pStatus,whenOrder,prod,reorderCost,
-      whMsk,whNsk,whNsk1,whNsk2,whKlin,whOzAsg,whOther,whRetail:wq.retail,whHave:whMsk+whNsk+whKlin+whOther};
+      whMsk,whNsk,whNsk1,whNsk2,whKlin,whOzAsg,whOther,whShlp:wq.shlp,whRetail:wq.retail,whHave:available};
   });
 }
 // ---- Фильтры по значениям в каждой колонке (Excel-стиль): комбинируются логическим И,
@@ -3118,10 +3059,9 @@ function turnColDefs(){
   const dv=v=> v==="∞"?1e12 : v==="—"? -1 : pnum(v);
   if(turnView==="resupply"){
     const mp=_appliedMp, showW=mp!=="ozon", showO=mp!=="wb";
-    const d=[{key:"whMsk",  val:r=>r.whMsk? fmt(r.whMsk):"—", sortVal:v=>v==="—"?-1:pnum(v)},
-             {key:"whNsk1", val:r=>r.whNsk1? fmt(r.whNsk1):"—", sortVal:v=>v==="—"?-1:pnum(v)},
-             {key:"whRetail", val:r=>r.whRetail? fmt(r.whRetail):"—", sortVal:v=>v==="—"?-1:pnum(v)},
-             {key:"have",  val:r=>fmt(r.have), sortVal:pnum}];
+    const d=["whNsk1","whShlp","whRetail","whOzS","whOzC"].map(key=>({
+      key,val:r=>r[key]?fmt(r[key]):"—",sortVal:v=>v==="—"?-1:pnum(v)}));
+    d.push({key:"have",val:r=>fmt(r.have),sortVal:pnum});
     if(showW && WB_FBO_SUPPLY) d.push(
       {key:"wDays", val:r=> r.wSpd>0? String(dTxt(r.wDays)) : "—", sortVal:dv},
       {key:"needW", val:r=> r.needW? fmt(r.needW)+" шт":"—", sortVal:v=>v==="—"?-1:pnum(v)},
@@ -3438,7 +3378,7 @@ function purchaseRows(base){
     const salesPerDay = rate*TURN_PEAK_BUYOUT;
     const need = Math.ceil(salesPerDay*TURN_COVER_DAYS);
     const sup = code1c(r.sku) || (''+r.sku);
-    const whQty=Math.max(0,((wh[sup]&&wh[sup].qty)||0)-whRetailOf(wh[sup])), chinaQty=chinaBy[sup]||0, orderQty=inbSum(sup,ordKeys);   // без розницы (ЗАП-19)
+    const whQty=ownStock(wh[sup]?.wh).available, chinaQty=chinaBy[sup]||0, orderQty=inbSum(sup,ordKeys);
     const mpCov = t.covered||0;
     const covered = mpCov + whQty + chinaQty + orderQty;
     // Закуп считаем для ВСЕХ товаров, включая «На вывод»: статус справочный, решение о заказе
@@ -3649,17 +3589,15 @@ function turnHowTo(view,oz,mp){
     notes:[
       "Колонка «Хватит, дн»: первое число — на сколько хватит того, что уже лежит на складе "+(oz?"Ozon":"WB")+"; второе (со стрелкой) — "+(oz? "с учётом того, что едет" : "с учётом FBS-запаса на своих складах")+".",
       ...(oz? ["Колонка «Остаток Ozon» — товар УЖЕ на площадке. Колонка «Свой склад» — ваш товар, который на Ozon ещё не отгружен; в расчёт дозаказа он НЕ входит, сколько с него отгрузить — показывает «Подсорт со склада»."]
-            : ["Wildberries продаётся и по FBO (остаток на складах WB), и по FBS (товар уходит покупателю прямо с вашего склада). Поэтому в покрытие ВБ входит и то и другое: остаток на складах WB + вся Москва + свободный остаток Нск-1.",
-               "Нск-1 одновременно снабжает Ozon, поэтому в покрытие ВБ он входит НЕ ЦЕЛИКОМ: сначала закрывается потребность Озона (недостача — с Нск-1), и только незанятая часть засчитывается ВБ. Иначе один и тот же товар считался бы дважды.",
-               "Склад Евросиб — розница (ЗАП-19, с 10.11.2026): в покрытие ВБ и Ozon, подсорт и план заказов НЕ входит, на маркетплейсы с него не везём.",
-               "Поставок на склады WB больше нет, поэтому FBO-часть покрытия только убывает. Пока она есть — считаем её."]),
+            : ["Для прямых продаж ВБ к остатку площадки добавляем свободную часть FBS после потребности Ozon. ШЛП доступен для поставок на обе площадки.",
+               "Евросиб остаётся рознице. Назначенные контейнеры СФО и ЦФО учитываем в покрытии Ozon."]),
       "«Заказать» — заказ производству по коду 1С, тот же расчёт, что колонка «Заказ» в «Запасе и темпе» (с 27.10.2026): весь товар бизнеса на обеих площадках и складах + партии из файла заказов на производство, срок от подачи до прихода 6 месяцев. «Дозаказать» здесь — плановый объём на "+TURN_COVER_DAYS+" дней по одной площадке, без вычета остатка.",
       "Текущий остаток из партии НЕ вычитается — это плановый объём на "+TURN_COVER_DAYS+" дней вперёд.",
       "Производственный статус («На вывод», «Новинка», «В работе») на расчёт НЕ влияет — он справочный, решение принимает продавец."]};
   if(view==="resupply"){
     const W=mp!=="ozon", O=mp!=="wb", both=W&&O;                 // что показываем в тексте
     const mon=Math.round(TOPUP_MAX_DAYS/30);
-    /* Правила с 27.10.2026 — ПРАВИЛА.md ЗАП-08, ЗАП-11, ЗАП-13 (см. шапку resupplyRows). */
+    // ЗАП-11, ЗАП-13, ЗАП-33–35.
     const steps=[
       "Продаж/дн = заказы за 7 дней ÷ 7 × % выкупа"+(both? "" : " ("+buyTxt+")"),
       ...(O? ["Ozon делим на ДВА направления по спросу кластеров (лист «Товар-кластер» отчёта остатков): «Москва и МО» — ЦФО, Питер и Юг; «Казань / Нижний Новгород» — Приволжье (склады Нижнего Новгорода Ozon числит в кластере «Казань»). Спрос Урала, Сибири, ДВ и прочих кластеров в подсорт не входит",
@@ -3667,7 +3605,7 @@ function turnHowTo(view,oz,mp){
       ...(W? ["Покрытие ВБ FBO = остаток на складах WB + то, что уже уехало на ВБ и ещё не принято (журнал отгрузок)"] : []),
       "БАЗА: довести запас на направлении до "+RESUPPLY_DAYS+" дней (6 месяцев). Сначала Ozon — между его направлениями поровну по дням («по уровню воды»), потом ВБ FBO из того, что осталось",
       "Если товара на площадке нет и продаж нет — стартовая партия "+LAUNCH_QTY+" шт (на Ozon — в «Москву»)",
-      "Склады разбираем в порядке: РВБ Клин → Нск-1 → Москва (Евросиб — розница, с него не везём, ЗАП-19). Нск-1 и Москву — последними: что останется, продаётся по FBS на Wildberries",
+      "Для обеих площадок берём только свободный остаток 1С. Сначала используем Склад ШЛП, затем FBS, чтобы сохранить запас для прямых продаж.",
       "Отгружаем целыми ПАЛЛЕТАМИ (вместимость у ВБ и Ozon разная), округляем вверх",
       "МАШИНА — один склад → одно направление, ровно "+PALLETS_PER_TRUCK+" паллет и не больше "+MAX_CODES_PER_TRUCK+" кодов",
       "Последнюю неполную машину ДОБИВАЕМ, только если базы в ней от "+TOPUP_MIN_BASE+" паллет, и только товаром того же склада, которого после отгрузки хватит не больше чем на "+mon+" мес; иначе машина не едет целиком"];
@@ -3676,11 +3614,11 @@ function turnHowTo(view,oz,mp){
     else notes.push("Склад общий, поэтому расчёт идёт целиком — здесь показана часть по "+(O? "Ozon" : "Wildberries")+". Сначала Ozon, остатком — ВБ FBO.");
     notes.push("Машина Ozon не собралась (база меньше "+TOPUP_MIN_BASE+" паллет или добить нечем) — её товар остаётся на складе ЗА OZON: на ВБ его не отдаём, следующая заливка покажет, набралась ли машина.");
     if(O) notes.push("Под «Ozon: дней» — запас по направлениям (Москва · Казань/НН), под «Отгр. Ozon» — сколько едет в каждое.");
-    if(W) notes.push("FBS со своих складов (Москва и Нск-1 после отгрузок) показан справочно — он продаётся, но в базу ВБ FBO не засчитывается.");
+    if(W) notes.push("Остаток FBS после распределения показан справочно. Потребность ВБ FBO считаем отдельно.");
     notes.push("В плане машин у каждой машины видно, сколько в ней базы и сколько добора; у не едущей — почему.",
       "Товары «На вывод» в подсорт НЕ попадают, если их нет на складе — везти нечего.",
       "Статус: «Срочно» — на площадке меньше "+RESUP_URGENT_DAYS+" дней; «Подсорт» — меньше "+RESUPPLY_DAYS+"; «Нет на складе» — отгружать нечего.",
-      "Колонка «Склад» — сумма Клина, Нск-1 и Москвы (СХ и РЦ Солнечногорск); «Евросиб (розница)» показан справочно и в «Склад» не входит; «→Ozon» — уже назначено на Ozon, в отгрузку не идёт.",
+      "Свободно к отгрузке = FBS + Склад ШЛП. В резерве 1С товар уже занят. Евросиб остаётся рознице, а Ozon СФО и Ozon ЦФО показывают уже распределённые контейнеры.",
       "Колонка «Приедет» — то, что в дороге К ВАМ: из Китая ~1 мес, заказанное производству ~3 мес до склада. Отгружать это сейчас нельзя.");
     resupplyReserveWarnings().forEach(s=>notes.push("Перед отгрузкой сверьте остаток в 1С. "+s));
     return {title:"Как считается подсорт со склада"+(both?"":(O?" — Ozon":" — Wildberries")), steps, notes};
@@ -3769,7 +3707,7 @@ function renderTurnHowTo(){
             (scripts/wb-shipment.cjs), а закрывается она автоматически по росту остатка. */
 function mpStats(mp){ return rsCalc().mpStats(mp); }
 // Строки подсорта: по каждому коду 1С — что на площадках, что на складе, сколько отгружать.
-/* ПРАВИЛА ПОДСОРТА С 27.10.2026 — ПРАВИЛА.md ЗАП-08 (Клин — склад-источник), ЗАП-11 (направления),
+/* ПРАВИЛА ПОДСОРТА С 16.12.2026 — ПРАВИЛА.md ЗАП-35 (Склад ШЛП и FBS), ЗАП-11 (направления),
    ЗАП-13 (база 6 месяцев; машина 33 паллеты и ≤ 6 кодов; добор только от 20 паллет базы товаром,
    который продастся за 8 месяцев). Правила — calc/resupply.js (общий файл со scripts/resupply-report.cjs, 30.10.2026).
    · НАПРАВЛЕНИЯ: ВБ FBO; Ozon «Москва и МО» (ЦФО + Питер и СЗО + Юг) и «Казань / Нижний Новгород»
@@ -3782,8 +3720,7 @@ function mpStats(mp){ return rsCalc().mpStats(mp); }
    · БАЗА: до RESUPPLY_DAYS (180) дней на направлении. Сначала Ozon (приоритет продавца), между его
      направлениями — по уровню воды; ВБ — из того, что осталось после машин Ozon. Товар несобравшихся
      машин Ozon держим за Ozon (`hold`): на ВБ его не отдаём ни базой, ни добором.
-   · СКЛАДЫ-ИСТОЧНИКИ в порядке разбора: Клин, Евросиб, Нск-1, Москва — сначала склады без FBS, чтобы
-     остаток Нск-1 и Москвы продолжал продаваться по FBS на ВБ. */
+   · Сначала ШЛП, потом FBS. Машины разных складов не объединяем. */
 const TOPUP_MIN_BASE=Resupply.TOPUP_MIN_BASE, TOPUP_MAX_DAYS=Resupply.TOPUP_MAX_DAYS, RESUP_URGENT_DAYS=Resupply.RESUP_URGENT_DAYS;
 // склады, направления и их названия — одна копия в calc/resupply.js
 const RESUP_WH=Resupply.RESUP_WH, RESUP_DIRS=Resupply.RESUP_DIRS, RESUP_OZ=Resupply.RESUP_OZ;
@@ -3851,29 +3788,9 @@ function renderTruckPlan(rows,filtered){
   const mp=_appliedMp;
   let plan=truckPlan(rows);
   if(mp!=="all") plan=plan.filter(p=>p.mp===mp);
-  /* Пока поставки на ВБ FBO были закрыты (27.08–21.09), вместо плана машин на Wildberries
-     показывалось перемещение Евросиб → Нск-1: FBS уходил только с Нск-1, и его надо было
-     подвозить. С возвратом FBO (WB_FBO_SUPPLY=true) moveNeed по построению равен нулю,
-     карточка сама исчезает, а на ВБ снова появляются машины. Код перемещения оставлен:
-     если продавец снова закроет FBO, сигнал вернётся без правок. */
-  /* В карточке — ТОЛЬКО то, что реально можно увезти, и сверху самое крупное. Коды,
-     которых нет и на Евросибе, задачей логистики не являются: они уходят в строку-итог,
-     иначе список начинался с десятка «нечем» и полезное уезжало вниз. */
-  const moveAll=(mp==="ozon")? [] : rows.filter(r=>r.moveNeed>0);
-  const movers=moveAll.filter(r=>r.move>0).sort((a,b)=>b.move-a.move);
-  const moveGapN=moveAll.length-movers.length;
-  if(!plan.length && !movers.length){ el.innerHTML=""; el.hidden=true; return; }
+  if(!plan.length){ el.innerHTML=""; el.hidden=true; return; }
   el.hidden=false;
-  const nameMp=m=>m==="ozon"?"Ozon":"Wildberries";   // для карточки перемещения
-  const moveQty=movers.reduce((a,r)=>a+r.move,0);
-  const moveCard=moveAll.length? `<div class="tp-card"><div class="tp-head">Евросиб → Нск-1 (FBS)</div>`
-    +`<div class="tp-sum"><b>${fmt(moveQty)}</b> шт · <b>${movers.length}</b> кодов`
-    +` · везём, когда на Нск-1 осталось меньше ${NSK1_MIN_DAYS} дней продаж ВБ</div>`
-    +movers.slice(0,12).map(r=>`<div class="tp-truck"><b>${esc(r.sup)}</b> — ${fmt(r.move)} шт`
-      +`<span class="tp-items">${esc((r.name||"").slice(0,38))} · на Нск-1 ${fmt(r.nsk1Free)} шт (${dTxt(r.nsk1Days)} дн) · на Евросибе ${fmt(r.whNsk2)}</span></div>`).join("")
-    +(movers.length>12? `<div class="tp-truck"><span class="tp-items">… и ещё ${movers.length-12} кодов</span></div>`:"")
-    +(moveGapN? `<div class="tp-truck"><span class="tp-items">Ещё ${moveGapN} кодов кончаются на Нск-1, но и на Евросибе их нет — перемещением не закрыть.</span></div>`:"")
-    +`</div>` : "";
+  const nameMp=m=>m==="ozon"?"Ozon":"Wildberries";
   const cards=plan.map(p=>{
     const list=p.trucks.map((t,i)=>{
       const full=t.pallets>=PALLETS_PER_TRUCK, top=(t.base!=null&&t.base<t.pallets)? t.pallets-t.base : 0;
@@ -3892,7 +3809,7 @@ function renderTruckPlan(rows,filtered){
   }).join("");
   el.innerHTML=`<div class="tp-title">${plan.length? "План машин · "+PALLETS_PER_TRUCK+" паллет и ≤ "+MAX_CODES_PER_TRUCK+" кодов, один склад → одно направление; добор только от "+TOPUP_MIN_BASE+" паллет базы товаром до "+Math.round(TOPUP_MAX_DAYS/30)+" мес" : "Перемещение между складами"}`
     +(filtered? `<span class="tp-note"> · план по всему подсорту — фильтры таблицы на него не влияют</span>`:"")
-    +`</div><div class="tp-grid">${cards}${moveCard}</div>`;
+    +`</div><div class="tp-grid">${cards}</div>`;
 }
 /* На ВБ «нужно / отгрузить» зависит от режима: при поставках на FBO (WB_FBO_SUPPLY) это
    needW/shipW, без них — перемещение Евросиб → Нск-1 (moveNeed/move). Одна точка на таблицу,
@@ -3900,9 +3817,9 @@ function renderTruckPlan(rows,filtered){
 function resupNeedW(r){ return WB_FBO_SUPPLY? r.needW : r.moveNeed; }
 function resupShipW(r){ return WB_FBO_SUPPLY? r.shipW : r.move; }
 function resupWDays(r){ return WB_FBO_SUPPLY? r.wDays : r.wDaysAll; }
-// «(2 Клин / 3 Нск-1 / 1 Мск)» — с какого склада паллеты; один склад — просто его имя
-function resupPalSrc(n2,n1,m,kl){
-  const p=[kl?[kl,"Клин"]:null, n2?[n2,"Евросиб"]:null, n1?[n1,"Нск-1"]:null, m?[m,"Мск"]:null].filter(Boolean);
+// Паллеты с каждого склада отправления.
+function resupPalSrc(fbs,shlp){
+  const p=[shlp?[shlp,"ШЛП"]:null,fbs?[fbs,"FBS"]:null].filter(Boolean);
   return p.length>1? " ("+p.map(x=>x[0]+" "+x[1]).join(" / ")+")" : (p.length? " "+p[0][1] : "");
 }
 function resupStatusFor(r){
@@ -3934,8 +3851,7 @@ function renderTurnResupply(){
   if(mp==="wb")   rows=rows.filter(r=>resupNeedW(r)>0||resupShipW(r)>0||r.have>0||r.china>0||r.onOrder>0);
   if(mp==="ozon") rows=rows.filter(r=>r.needO>0||r.shipO>0||r.have>0||r.china>0||r.onOrder>0);
   rows=sortRows(rows,turnSortState,{ name:r=>r.name, have:r=>r.have,
-    whMsk:r=>r.whMsk, whNsk1:r=>r.whNsk1, whRetail:r=>r.whRetail||0, whKlin:r=>r.whKlin,
-    whOzAsg:r=>r.whOzAsg,
+    whShlp:r=>r.whShlp, whNsk1:r=>r.whNsk1, whRetail:r=>r.whRetail||0, whOzS:r=>r.whOzS, whOzC:r=>r.whOzC,
     wDays:r=>{const v=resupWDays(r); return v===Infinity?1e9:v;}, oDays:r=>r.oDays===Infinity?1e9:r.oDays,
     nsk1Days:r=>r.nsk1Days===Infinity?1e9:r.nsk1Days, move:r=>r.move,
     needW:r=>r.needW, shipW:r=>r.shipW,
@@ -3957,8 +3873,7 @@ function renderTurnResupply(){
   const shipFbo=rows.reduce((a,r)=>a+r.shipW,0);
   const restMp=Math.max(0,whAll-shipMp), restAll=Math.max(0,whAll-shipW-shipO-(WB_FBO_SUPPLY? shipFbo:0));
   const tr2=(k,v)=>`<div class="t-row"><span class="k">${k}</span>${v!=null?`<span class="v">${v}</span>`:""}</div>`;
-  /* На ВБ «отгрузки» больше нет — есть перемещение внутри Новосибирска, товар со склада
-     не уходит. Поэтому и остаток на ВБ-вкладке не уменьшается: это тот же склад. */
+  // Отдельно показываем остаток после одной площадки и после обеих.
   const restTip = WB_FBO_SUPPLY
     ? (mp==="all"
       ? `<div class="t-hd">Останется на складе</div>`+tr2("На складе сейчас",fmt(whAll)+" шт")
@@ -3970,24 +3885,7 @@ function renderTurnResupply(){
         +tr2("= останется",fmt(restMp)+" шт")
         +tr2("С этого же склада уйдёт на "+(mp==="wb"? "Ozon" : "ВБ FBO"),fmt(mp==="wb"? shipO : shipFbo)+" шт")
         +tr2("После обеих отгрузок останется",fmt(restAll)+" шт"))
-    : mp==="all"
-    ? `<div class="t-hd">Останется на складе</div>`+tr2("На складе сейчас",fmt(whAll)+" шт")
-      +tr2("− на Ozon","−"+fmt(shipO)+" шт")
-      +tr2("= останется",fmt(restAll)+" шт")
-      +tr2("Перемещение Евросиб → Нск-1",fmt(shipW)+" шт (склада не покидает)")
-    : mp==="wb"
-    ? `<div class="t-hd">Wildberries продаётся по FBS с ваших складов</div>`
-      +tr2("Поставок на склады ВБ больше нет")
-      +tr2("На складе сейчас",fmt(whAll)+" шт")
-      +tr2("Переместить Евросиб → Нск-1",fmt(shipW)+" шт")
-      +tr2("Перемещение — внутри Новосибирска, склад не покидает")
-      +tr2("С этого же склада уйдёт на Ozon",fmt(shipO)+" шт")
-      +tr2("После отгрузки на Ozon останется",fmt(restAll)+" шт")
-    : `<div class="t-hd">Останется на складе после отгрузки на ${mpTxt}</div>`
-      +tr2("Склад общий: Ozon снабжают Евросиб и Нск-1")
-      +tr2("На складе сейчас",fmt(whAll)+" шт")+tr2("− на "+mpTxt,"−"+fmt(shipMp)+" шт")
-      +tr2("= останется",fmt(restMp)+" шт")
-      +tr2("Перемещение Евросиб → Нск-1",fmt(shipW)+" шт (склада не покидает)");
+    : tr2("Свободно на FBS и ШЛП",fmt(whAll)+" шт");
   /* Неполных машин не бывает: в подсказке — сколько добрано до полных машин и сколько НЕ ЕДЕТ,
      потому что машину с этого склада до полной не добить (иначе «нужда есть, отгрузки нет»
      читалась бы как ошибка расчёта). */
@@ -4001,7 +3899,7 @@ function renderTurnResupply(){
     {lbl: mp==="wb"&&!WB_FBO_SUPPLY? "Позиций требуют перемещения" : "Позиций требуют подсорта",
      val:rows.filter(r=>need(r)>0).length+" из "+rows.length,
      valColor:toShip.length?"var(--accent)":"var(--text-1)"},
-    {lbl: mp==="wb"&&!WB_FBO_SUPPLY? "Переместить на Нск-1, шт" : "К отгрузке со склада, шт",val:fmt(shipMp),tip:shipTip},
+    {lbl: mp==="wb"&&!WB_FBO_SUPPLY? "Переместить на FBS, шт" : "К отгрузке со склада, шт",val:fmt(shipMp),tip:shipTip},
     {lbl:"Нечем закрыть (нет на складе)",val:noStock.length,valColor:noStock.length?"var(--crit-txt)":"var(--text-1)"},
     {lbl: mp==="all"? "Останется на складе, шт" : "Останется после отгрузки на "+mpTxt+", шт",
      val:fmt(mp==="all"? restAll : restMp), tip:restTip},
@@ -4009,7 +3907,7 @@ function renderTurnResupply(){
   wireKpiTips("turnKpis");
   const whDate=(RD&&RD.warehouse&&RD.warehouse.date)? fmtDateLong(RD.warehouse.date) : null;
   document.getElementById("turnCount").textContent = (whDate
-    ? (rows.length+" позиций · склад на "+whDate+" · база — до "+RESUPPLY_DAYS+" дней, добор машины от "+TOPUP_MIN_BASE+" палл. товаром до "+Math.round(TOPUP_MAX_DAYS/30)+" мес")
+    ? (rows.length+" позиций · склад на "+whDate+" · свободно на FBS и ШЛП "+fmt(whAll)+" шт · база — до "+RESUPPLY_DAYS+" дней, добор машины от "+TOPUP_MIN_BASE+" палл. товаром до "+Math.round(TOPUP_MAX_DAYS/30)+" мес")
     : (rows.length+" позиций · остатки склада не загружены — показан только дефицит"))
     +" · "+mpTxt;
   const warnings=resupplyReserveWarnings();
@@ -4021,13 +3919,13 @@ function renderTurnResupply(){
   }
   if(!rows.length){ tbl.innerHTML=`<tbody><tr><td class="empty-hint">Нет позиций под текущие фильтры</td></tr></tbody>`; return; }
   let html=`<thead><tr>${thSort("Товар / категория","name",turnSortState,"metric")}`
-    +`${thSortF("Мск","whMsk",turnSortState)}${thSortF("Нск-1","whNsk1",turnSortState)}`
-    +`${thSortF("Евросиб (розница)","whRetail",turnSortState)}${thSortF("Клин","whKlin",turnSortState)}`
-    +`${thSortF("→Ozon","whOzAsg",turnSortState)}`
+    +`${thSortF("FBS","whNsk1",turnSortState)}${thSortF("Склад ШЛП","whShlp",turnSortState)}`
+    +`${thSortF("Евросиб (розница)","whRetail",turnSortState)}`
+    +`${thSortF("Ozon СФО","whOzS",turnSortState)}${thSortF("Ozon ЦФО","whOzC",turnSortState)}`
     +`${thSortF("Свободно к отгрузке","have",turnSortState)}`;
   if(showW) html+= WB_FBO_SUPPLY
     ? `${thSortF("ВБ: дней","wDays",turnSortState)}${thSortF("ВБ: нужно","needW",turnSortState)}${thSortF("Отгр. ВБ","shipW",turnSortState)}`
-    : `${thSortF("ВБ: дней","wDays",turnSortState)}${thSortF("Нск-1: дней","nsk1Days",turnSortState)}${thSortF("Переместить","move",turnSortState)}`;
+    : `${thSortF("ВБ: дней","wDays",turnSortState)}${thSortF("FBS: дней","nsk1Days",turnSortState)}${thSortF("Переместить","move",turnSortState)}`;
   if(showO) html+=`${thSortF("Ozon: дней","oDays",turnSortState)}${thSortF("Ozon: нужно","needO",turnSortState)}${thSortF("Отгр. Ozon","shipO",turnSortState)}`;
   html+=`${thSortF("Ост.","rest",turnSortState)}${thSortF("Приедет","incoming",turnSortState)}`
     +`${thSortF("Статус","status",turnSortState)}</tr></thead><tbody>`;
@@ -4038,30 +3936,28 @@ function renderTurnResupply(){
       +`<td class="name-cell" title="${esc(r.name)}">${esc(r.name)}${resupMeta(r)}`
         +(r.launchNote? `<span class="sub2 acc" title="На площадке товара нет и продаж нет — расчёт по продажам дал бы ноль. Отправляем стартовую партию ${LAUNCH_QTY} шт (или всё, что есть на складе).">★ ${esc(r.launchNote)}</span>`:"")
         +(r.palNote&&(r.needO>0||(WB_FBO_SUPPLY&&r.needW>0))? `<span class="sub2 mut" title="Отгружаем только целыми паллетами">⚠ ${esc(r.palNote)}</span>`:"")+`</td>`
-      +`<td class="${r.whMsk?"":"d-zero"}" title="Москва, СХ и РЦ Солнечногорск (одно место отгрузки) — FBS для Wildberries; отгружает и на Ozon, и на ВБ FBO, разбирается последней: остаток продаётся по FBS">${r.whMsk? fmt(r.whMsk) : "—"}</td>`
-      +`<td class="${r.whNsk1?"":"d-zero"}" title="Новосибирск-1, Склад FBS — FBS для Wildberries и отгрузка на Ozon и ВБ FBO. ${RETAIL_RESERVE>0? `Часть остатка держим рознице: сколько не хватает Евросибу до ${RETAIL_RESERVE} шт` : `Остаток в выгрузке — уже свободный`}">${r.whNsk1? fmt(r.whNsk1) : "—"}</td>`
-      +`<td class="d-zero" title="Склад Евросиб — розница (ЗАП-19, 10.11.2026): свободный остаток Евросиба — товар розничных магазинов, на маркетплейсы с него не везём и в «Склад» и подсорт он не входит. Показан справочно.">${r.whRetail? fmt(r.whRetail) : "—"}</td>`
-      +`<td class="${r.whKlin?"":"d-zero"}" title="РВБ Клин — с 27.10.2026 обычный склад-источник: отгружает и на Ozon, и на ВБ FBO, разбирается первым (по FBS с него не продаём). Входит в «Склад».">${r.whKlin? fmt(r.whKlin) : "—"}</td>`
-      +`<td class="${r.whOzAsg?"":"d-zero"}" title="Виртуальные склады «Ozon СФО» и «Ozon ЦФО» — товар уже распределён на Ozon и ждёт машину по своему направлению. В подсорте он НЕ отгружается и в «Склад» не входит, но засчитан в покрытие Ozon, поэтому на столько же уменьшает то, что надо везти с остальных складов.">${r.whOzAsg? fmt(r.whOzAsg)+(both? "" : `<span class="sub2 mut">${r.whOzS?"СФО "+fmt(r.whOzS):""}${r.whOzS&&r.whOzC?" · ":""}${r.whOzC?"ЦФО "+fmt(r.whOzC):""}</span>`) : "—"}</td>`
-      +`<td style="font-weight:650">${fmt(r.have)}${r.whOther?`<span class="sub2 mut">+${fmt(r.whOther)} проч.</span>`:""}${r.split&&r.have?`<span class="sub2 mut">ВБ ${fmt(r.haveWb)} / Оз ${fmt(r.haveOz)}</span>`:""}</td>`;
+      +[["whNsk1","FBS · свободно для ВБ и Ozon"],["whShlp","Склад ШЛП · свободно для ВБ и Ozon"],
+        ["whRetail","Склад Евросиб · только розница"],["whOzS","Контейнеры уже назначены на Ozon СФО"],["whOzC","Контейнеры уже назначены на Ozon ЦФО"]]
+        .map(([k,tip])=>`<td class="${!r[k]||k==="whRetail"?"d-zero":""}" title="${tip}">${r[k]?fmt(r[k]):"—"}</td>`).join("")
+      +`<td style="font-weight:650" title="Свободно по 1С до сборки машин. FBS и ШЛП общие для обеих площадок.">${fmt(r.have)}</td>`;
     // под днями — из чего сложилось покрытие: остаток на площадке + то, что уже едет на неё
     if(showW && WB_FBO_SUPPLY) html+=`<td title="Покрытие ВБ FBO = остаток на складах WB + то, что уже уехало на ВБ и ещё не принято (журнал отгрузок). По нему считается, сколько везти: база — до ${RESUPPLY_DAYS} дней. FBS со своих складов показан справочно — он продаётся, но в подсорт на FBO не засчитывается.">${r.wSpd>0? dTxt(r.wDays) : "—"}<span class="sub2 mut">FBO ${fmt(r.wStock)}${r.wTransit?` + <b class="acc">${fmt(r.wTransit)}</b> едет на ВБ`:""} · ${r.wSpd.toLocaleString("ru-RU",{maximumFractionDigits:1})}/дн${(!both&&r.wbFbsFree&&r.wSpd>0)?` · с FBS ${dTxt(r.wDaysAll)} дн`:""}</span></td>`
       +`<td>${r.needW? fmt(r.needW)+" шт" : "—"}</td>`
       +`<td style="font-weight:700;${r.shipW?"color:var(--accent)":""}">${r.shipW? fmt(r.shipW)+" шт"
-        +`<span class="sub2 mut">${r.palShipW? r.palShipW+" палл."+(both?"":resupPalSrc(r.wNsk2,r.wNsk1,r.wMsk,r.wKlin)) : "без паллет"}${both?"":(r.wSpd>0? " · станет "+dTxt(r.daysAfterW)+" дн" : " · старт")}</span>`
+        +`<span class="sub2 mut">${r.palShipW? r.palShipW+" палл."+(both?"":resupPalSrc(r.wNsk1,r.wShlp)) : "без паллет"}${both?"":(r.wSpd>0? " · станет "+dTxt(r.daysAfterW)+" дн" : " · старт")}</span>`
         +(r.topUpW&&!both? `<span class="sub2 acc" title="Машину добили до ${PALLETS_PER_TRUCK} паллет (база в ней была от ${TOPUP_MIN_BASE} паллет). Эти штуки сверх базы ${RESUPPLY_DAYS} дней — добор только товаром, которого после отгрузки хватит не больше чем на ${Math.round(TOPUP_MAX_DAYS/30)} мес, первым — у кого запас кончится раньше.">＋${fmt(r.topUpW)} добор машины</span>`:"")
         +(r.rollW? `<span class="sub2 crit" title="Неполных машин не бывает: база в машине меньше ${TOPUP_MIN_BASE} паллет или добить её нечем (товара до ${Math.round(TOPUP_MAX_DAYS/30)} мес на складе нет), поэтому она не едет целиком. Товар Ozon при этом остаётся на складе за Ozon.">не едет ${fmt(r.rollW)} шт — машину не собрать</span>`:"")
         : (r.rollW? `<span class="sub2 crit" title="Неполных машин не бывает: база в машине меньше ${TOPUP_MIN_BASE} паллет или добить её нечем (товара до ${Math.round(TOPUP_MAX_DAYS/30)} мес на складе нет), поэтому она не едет целиком. Товар Ozon при этом остаётся на складе за Ozon.">не едет ${fmt(r.rollW)} шт — машину не собрать</span>` : "—")}</td>`;
-    else if(showW) html+=`<td title="Покрытие ВБ = остаток на складах WB (FBO) + то, что уже уехало на ВБ (журнал отгрузок) + свободный FBS-запас (Москва и Нск-1 после отгрузок).">${r.wSpd>0? dTxt(r.wDaysAll) : "—"}<span class="sub2 mut">FBO ${fmt(r.wStock)}${r.wTransit?` + <b class="acc">${fmt(r.wTransit)}</b> едет на ВБ`:""}${r.wbFbsFree?` + FBS <b class="acc">${fmt(r.wbFbsFree)}</b>`:""} · ${r.wSpd.toLocaleString("ru-RU",{maximumFractionDigits:1})}/дн</span></td>`
-      +`<td title="На сколько дней продаж ВБ хватит остатка на складе Нск-1 — именно с него уходит FBS покупателю. Показан остаток за вычетом того, что с Нск-1 забрал Ozon.">${r.wSpd>0? dTxt(r.nsk1Days) : "—"}<span class="sub2 mut">${fmt(r.nsk1Free)} на Нск-1</span></td>`
-      +`<td style="font-weight:700;${r.move?"color:var(--accent)":""}" title="Везём с Евросиба, когда на Нск-1 осталось меньше ${NSK1_MIN_DAYS} дней продаж ВБ по FBS; довозим ровно до этого минимума.">${r.move? fmt(r.move)+" шт"
+    else if(showW) html+=`<td title="Покрытие ВБ = остаток на складах WB (FBO) + то, что уже уехало на ВБ (журнал отгрузок) + свободный FBS-запас после отгрузок и резерва Ozon.">${r.wSpd>0? dTxt(r.wDaysAll) : "—"}<span class="sub2 mut">FBO ${fmt(r.wStock)}${r.wTransit?` + <b class="acc">${fmt(r.wTransit)}</b> едет на ВБ`:""}${r.wbFbsFree?` + FBS <b class="acc">${fmt(r.wbFbsFree)}</b>`:""} · ${r.wSpd.toLocaleString("ru-RU",{maximumFractionDigits:1})}/дн</span></td>`
+      +`<td title="На сколько дней продаж ВБ хватит остатка FBS после отгрузок и резерва Ozon.">${r.wSpd>0? dTxt(r.nsk1Days) : "—"}<span class="sub2 mut">${fmt(r.nsk1Free)} на FBS</span></td>`
+      +`<td style="font-weight:700;${r.move?"color:var(--accent)":""}" title="Евросиб обслуживает только розницу.">${r.move? fmt(r.move)+" шт"
         +`<span class="sub2 mut">${fmt(r.whNsk2)} на Нск-2</span>`
-        : (r.moveNeed>0? `<span class="sub2 crit" title="Евросиб — розница (ЗАП-19), с него на Нск-1 не перемещаем">на Нск-1 мало: нужно ${fmt(r.moveNeed)}, довезти неоткуда</span>` : "—")}</td>`;
+        : (r.moveNeed>0? `<span class="sub2 crit" title="Евросиб — розница (ЗАП-19), с него на FBS не перемещаем">на FBS мало: нужно ${fmt(r.moveNeed)}, довезти неоткуда</span>` : "—")}</td>`;
     if(showO) html+=`<td>${r.oSpd>0? dTxt(r.oDays) : "—"}<span class="sub2 mut" title="Остаток на Озоне + то, что уже едет или назначено к отправке: заявки и партии, которые показывает сам Озон, плюс товар на виртуальных складах «Ozon СФО/ЦФО» (колонка «→Ozon»).">${both? fmt(r.oCov) : fmt(r.oStock)+(r.oTransit?` +<b class="acc">${fmt(r.oTransit)}</b> в пути`:"")} · ${r.oSpd.toLocaleString("ru-RU",{maximumFractionDigits:1})}/дн</span>`
       +(r.D&&r.oSpd>0&&!both? `<span class="sub2 mut" title="Запас по направлениям отгрузки (кластеры Ozon). Вне двух направлений (Урал, Сибирь, ДВ…) — ${Math.round((r.ozOutShare||0)*100)}% спроса кода, в подсорт не входит.">Москва ${dTxt(r.D.oMsk.days)} · Казань/НН ${dTxt(r.D.oKzn.days)} дн</span>` : "")+`</td>`
       +`<td>${r.needO? fmt(r.needO)+" шт" : "—"}</td>`
       +`<td style="font-weight:700;${r.shipO?"color:var(--accent)":""}">${r.shipO? fmt(r.shipO)+" шт"
-        +`<span class="sub2 mut">${r.palShipO? r.palShipO+" палл."+(both?"":resupPalSrc(r.oNsk2,r.oNsk1,r.oMsk,r.oKlin)) : "без паллет"}${both?"":(r.oSpd>0? " · станет "+dTxt(r.daysAfterO)+" дн" : " · старт")}</span>`
+        +`<span class="sub2 mut">${r.palShipO? r.palShipO+" палл."+(both?"":resupPalSrc(r.oNsk1,r.oShlp)) : "без паллет"}${both?"":(r.oSpd>0? " · станет "+dTxt(r.daysAfterO)+" дн" : " · старт")}</span>`
         +(r.D&&!both? `<span class="sub2 mut">${[r.D.oMsk.ship?"Москва "+fmt(r.D.oMsk.ship):"", r.D.oKzn.ship?"Казань/НН "+fmt(r.D.oKzn.ship):""].filter(Boolean).join(" · ")}</span>` : "")
         +(r.topUpO&&!both? `<span class="sub2 acc" title="Машину добили до ${PALLETS_PER_TRUCK} паллет (база в ней была от ${TOPUP_MIN_BASE} паллет). Эти штуки сверх базы ${RESUPPLY_DAYS} дней — добор только товаром, которого после отгрузки хватит не больше чем на ${Math.round(TOPUP_MAX_DAYS/30)} мес, первым — у кого запас кончится раньше.">＋${fmt(r.topUpO)} добор машины</span>`:"")
         +(r.rollO? `<span class="sub2 crit" title="Неполных машин не бывает: база в машине меньше ${TOPUP_MIN_BASE} паллет или добить её нечем (товара до ${Math.round(TOPUP_MAX_DAYS/30)} мес на складе нет), поэтому она не едет целиком. Товар Ozon при этом остаётся на складе за Ozon.">не едет ${fmt(r.rollO)} шт — машину не собрать</span>`:"")
@@ -4126,9 +4022,9 @@ function renderTurnoverSimple(){
     html+=`<tr class="${r.status==='critical'?'row-critical':''}">
       <td class="name-cell" title="${esc(r.name)}">${esc(r.name)}${skuMeta(r)}</td>
       <td>${fmt(r.stock)}${r.transit?`<span class="sub2 acc" title="Официальная поставка на площадку: заявки и партии в пути, которые показывает сам маркетплейс.">+${fmt(r.transit)} в пути</span>`:""}</td>
-      <td class="${r.whHave?"":"d-zero"}" title="Ваш склад. Мск — СХ Солнечногорск (только FBS на ВБ), Нск-1 — Склад FBS (FBS на ВБ + поставки на Ozon), Евросиб — Склад Евросиб (Ozon + перемещение на Нск-1).">${
+      <td class="${r.whHave?"":"d-zero"}" title="Для ВБ и Ozon доступны свободные остатки FBS и ШЛП.">${
         r.whHave? fmt(r.whHave)+`<span class="sub2 mut">${
-          [r.whNsk1?"Нск-1 "+fmt(r.whNsk1):"",r.whNsk2?"Евросиб "+fmt(r.whNsk2):"",r.whMsk?"Мск "+fmt(r.whMsk):"",r.whOther?"проч. "+fmt(r.whOther):""]
+          [r.whNsk1?"FBS "+fmt(r.whNsk1):"",r.whShlp?"ШЛП "+fmt(r.whShlp):""]
             .filter(Boolean).join(" · ")}</span>` : "—"}</td>
       <td>${r.avgD.toLocaleString("ru-RU",{maximumFractionDigits:1})}</td>
       <td>${Math.round(r.buyout*100)}%</td>
@@ -4310,17 +4206,12 @@ function itemAnalysis(sup){
   let openShip=0; (RD.shipments||[]).forEach(s=>{ if(s.mp==="wb"&&s.left>0&&(""+s.sup)===sup) openShip+=s.left; });
   const ozIncoming=ozCard? (ozCard.ozIncoming||0):0;
   const whRow=((RD.warehouse&&RD.warehouse.bySup)||{})[sup]||{qty:0,wh:{}};
-  const whBy={msk:0,nsk1:0,nsk2:0,klin:0,ozsfo:0,ozcfo:0,retail:0,other:0};
-  Object.entries(whRow.wh||{}).forEach(([n,q])=>{ const k=whKey(n); whBy[k]=(whBy[k]||0)+q; });
-  /* Виртуальные склады «Ozon СФО/ЦФО» физически лежат у продавца, но товар на них УЖЕ НАЗНАЧЕН
-     на Ozon, поэтому в трубе они идут строкой «едет на Ozon», а не «ваш склад» — как в покрытии
-     (`mpStats`). Клин с 27.10.2026 — обычный свой склад (ЗАП-08), он в «ваш склад». А заявки Озона и виртуальный склад — один и тот же
-     товар в двух отчётах, поэтому «в пути на Ozon» считается через `ozTransitEff`, иначе
-     «Есть сейчас» завышается на величину пересечения (13.10 — 391 шт на 4 кодах). */
+  // Назначенное Ozon учитывается в пути. Розница не входит в доступный запас МП.
+  const {q:whBy,available:whQty}=ownStock(whRow.wh);
   const whAsgOz=(whBy.ozsfo||0)+(whBy.ozcfo||0), whKlinQty=whBy.klin||0;
   const ozStock=ozCard? (ozCard.ozStock||0):0;
   const ozTransit=ozTransitEff(ozCard, whAsgOz);
-  const whQty=Math.max(0,(whRow.qty||0)-whAsgOz-(whBy.retail||0));   // розница Евросиба в «есть» не входит (ЗАП-19)
+
   const inb=RD.inbound||{};
   const china=((inb.china&&inb.china.bySup)||{})[sup]||0;
   /* Заказы производству — по файлу заказов (prodBatches, ЗАП-15), как в «Запасе и темпе»: партия,
@@ -4623,10 +4514,8 @@ function renderTurnItem(){
     {k:"Ozon, доступно к продаже",v:a.ozStock,always:!!a.ozCard,c:"var(--mp-oz)"},
     {k:"Едет и назначен на Ozon",v:a.ozTransit,c:"var(--mp-oz)",
       sub:a.whAsgOz? "заявки и поставки Озона сверены с вашими «Ozon СФО/ЦФО» ("+fmt(a.whAsgOz)+" шт) — один и тот же товар не считается дважды" : ""},
-    {k:"Ваш склад · Клин",v:a.whBy.klin,c:"var(--mp-wh)"},
-    {k:"Ваш склад · Москва",v:a.whBy.msk,c:"var(--mp-wh)"},
-    {k:"Ваш склад · Нск-1 (FBS)",v:a.whBy.nsk1,c:"var(--mp-wh)"},
-    {k:"Ваш склад · Нск-2",v:a.whBy.nsk2,c:"var(--mp-wh)"},
+    {k:"Ваш склад · FBS",v:a.whBy.nsk1,c:"var(--mp-wh)"},
+    {k:"Ваш склад · ШЛП",v:a.whBy.shlp,c:"var(--mp-wh)"},
     {k:"Евросиб — розница (в расчёт не идёт)",v:a.whBy.retail,c:"var(--muted)"},
     {k:"Ваш склад · прочее",v:a.whBy.other,c:"var(--mp-wh)"},
   ].filter(x=>x.v>0||x.always);
@@ -4755,9 +4644,8 @@ function exportItemXLSX(){
   add("Ozon, доступно к продаже, шт",a.ozStock);
   add("Едет и назначен на Ozon, шт",a.ozTransit,
     a.whAsgOz? "заявки Озона сверены с вашими «Ozon СФО/ЦФО» ("+a.whAsgOz+" шт), дважды не считается":"");
-  add("Ваш склад — Клин, шт",a.whBy.klin);
-  add("Ваш склад — Москва, шт",a.whBy.msk);
-  add("Ваш склад — Нск-1 (FBS), шт",a.whBy.nsk1);
+  add("Ваш склад — FBS, шт",a.whBy.nsk1);
+  add("Склад ШЛП, шт",a.whBy.shlp);
   add("Евросиб — розница, шт",a.whBy.retail,"в «есть» и расчёты маркетплейсов не входит (ЗАП-19)");
   add("ЕСТЬ СЕЙЧАС (в расчёте «хватит»), шт",a.have);
   add("Едет к вам под Ozon, шт",a.ozIncoming,"в «хватит» не входит");
@@ -4817,7 +4705,7 @@ function exportTurnoverCSV(){
     pStatus:r=>(PSTATUS_RANK[r.pStatus||"—"]!=null?PSTATUS_RANK[r.pStatus||"—"]:9)*1e9+dl(r.daysLeft) });
   if(!rows.length){ alert("Под текущие фильтры не попал ни один товар."); return; }
   const head=["Артикул","Код 1С","Код фабрики","Статус товара","Название","Категория","Остаток","В пути"];
-  head.push("Есть всего, шт","Свой склад всего, шт","Склад Нск-1 (FBS), шт","Евросиб (розница), шт","Склад Мск, шт","Склад РВБ Клин, шт",
+  head.push("Есть всего, шт","Свободно для подсорта, шт","FBS, шт","Склад ШЛП, шт","Евросиб (розница), шт","Назначено на Ozon, шт",
     "Заказов в день (7 дн)","Выкуп, %","Продаж в день",
     "Хватит дней (только остаток)","Хватит дней (с учётом в пути)",
     "Дозаказать, шт","Размер контейнера, шт","Контейнеров","Сумма по себестоимости, ₽","Заказ производству (как в «Запасе и темпе»)","Статус");
@@ -4826,7 +4714,7 @@ function exportTurnoverCSV(){
   const dtxt=v=> v===Infinity? "∞" : (v>0? Math.round(v) : 0);
   rows.forEach(r=>{ totQty+=r.reorder; totSum+=r.reorderCost||0;
     const line=[r.sku,code1c(r.sku),factoryCode(r.sku),r.pStatus||"",r.name||"",r.category||"",r.stock,r.transit||0];
-    line.push(r.covered, r.whHave||0, r.whNsk1||0, r.whRetail||0, r.whMsk||0, r.whKlin||0,
+    line.push(r.covered, r.whHave||0, r.whNsk1||0, r.whShlp||0, r.whRetail||0, r.whOzAsg||0,
       +r.avgD.toFixed(2), Math.round(r.buyout*100), +r.salesPerDay.toFixed(2),
       r.salesPerDay<=0? (r.covered>0?"∞":0) : dtxt(r.daysBase),
       r.salesPerDay<=0? (r.covered>0?"∞":0) : dtxt(r.daysLeft),
@@ -4851,6 +4739,7 @@ function exportResupplyXLSX(){
   if(_appliedMp==="wb")   rows=rows.filter(r=>resupNeedW(r)>0||resupShipW(r)>0||r.have>0||r.china>0||r.onOrder>0);
   if(_appliedMp==="ozon") rows=rows.filter(r=>r.needO>0||r.shipO>0||r.have>0||r.china>0||r.onOrder>0);
   rows=sortRows(rows,turnSortState,{ name:r=>r.name, have:r=>r.have,
+    whShlp:r=>r.whShlp, whNsk1:r=>r.whNsk1, whRetail:r=>r.whRetail||0, whOzS:r=>r.whOzS, whOzC:r=>r.whOzC,
     wDays:r=>{const v=resupWDays(r); return v===Infinity?1e9:v;}, oDays:r=>r.oDays===Infinity?1e9:r.oDays,
     nsk1Days:r=>r.nsk1Days===Infinity?1e9:r.nsk1Days, move:r=>r.move,
     needW:r=>r.needW, shipW:r=>r.shipW,
@@ -4868,13 +4757,12 @@ function exportResupplyXLSX(){
     {h:"Статус товара",    v:r=>r.pStatus||"", w:13},
     {h:"Название",         v:r=>r.name||"",   w:44},
     {h:"Категория",        v:r=>r.category||"", w:20},
-    {h:"СХ Солнечногорск: свободно, шт", v:r=>r.sourceFree.msk,  w:14},
-    {h:"Склад FBS: свободно, шт",v:r=>r.whNsk1, w:20},
-    {h:"Евросиб (розница, не в расчёте), шт", v:r=>r.whRetail||0, w:22},
-    {h:"РВБ Клин: свободно, шт", v:r=>r.whKlin, w:18},
-    {h:"Назначено на Ozon: СФО, шт", v:r=>r.whOzS, w:26},
-    {h:"Назначено на Ozon: ЦФО, шт", v:r=>r.whOzC, w:26},
-    {h:"Свободно на разрешённых складах, шт", v:r=>O && !W?r.ozFree:W && !O?r.sourceFree.msk+r.whKlin:r.have,   w:15},
+    {h:"FBS: свободно, шт", v:r=>r.whNsk1, w:19},
+    {h:"Склад ШЛП: свободно, шт", v:r=>r.whShlp, w:24},
+    {h:"Евросиб (розница), шт", v:r=>r.whRetail||0, w:22},
+    {h:"Ozon СФО: назначено, шт", v:r=>r.whOzS, w:26},
+    {h:"Ozon ЦФО: назначено, шт", v:r=>r.whOzC, w:26},
+    {h:"Свободно на разрешённых складах, шт", v:r=>O && !W?r.ozFree:W && !O?r.wbFree:r.have, w:32},
   ];
   const inf=v=>v===Infinity? "∞" : Math.round(v);
   if(W && WB_FBO_SUPPLY) cols.push(
@@ -4892,9 +4780,9 @@ function exportResupplyXLSX(){
     {h:"ВБ FBS: свободно со своих складов", v:r=>r.wbFbsFree, w:32},
     {h:"ВБ: продаж/дн",    v:r=>+r.wSpd.toFixed(2), w:13},
     {h:"ВБ: хватит дней (FBO+FBS)", v:r=>inf(r.wDaysAll), w:26},
-    {h:"Нск-1: хватит дней",  v:r=>inf(r.nsk1Days), w:18},
-    {h:"Нск-1: остаток шт",  v:r=>r.nsk1Free, w:18},
-    {h:"Нужно на Нск-1 до "+NSK1_MIN_DAYS+" дн", v:r=>r.moveNeed||"", w:24});
+    {h:"FBS: хватит дней",  v:r=>inf(r.nsk1Days), w:18},
+    {h:"FBS: остаток шт",  v:r=>r.nsk1Free, w:18},
+    {h:"Нужно на FBS до "+NSK1_MIN_DAYS+" дн", v:r=>r.moveNeed||"", w:24});
   if(O) cols.push(
     {h:"Ozon: остаток",    v:r=>r.oStock, w:13},
     {h:"Ozon: в пути",     v:r=>r.oTransit, w:13},
@@ -4910,10 +4798,8 @@ function exportResupplyXLSX(){
     {h:"в т.ч. добор машины (ВБ)", v:r=>r.topUpW||"", w:24},
     {h:"НЕ ЕДЕТ на ВБ: машину не собрать, шт", v:r=>r.rollW||"", w:30},
     {h:"Паллет ВБ",        v:r=>r.palShipW||"", w:11},
-    {h:"из них Клин (ВБ)",    v:r=>r.wKlin||"", w:16},
-    {h:"из них Евросиб (ВБ)", v:r=>r.wNsk2||"", w:19},
-    {h:"из них Нск-1 (ВБ)",   v:r=>r.wNsk1||"", w:17},
-    {h:"из них Мск (ВБ)",     v:r=>r.wMsk||"", w:15},
+    {h:"из них FBS (ВБ)", v:r=>r.wNsk1||"", w:17},
+    {h:"из них ШЛП (ВБ)", v:r=>r.wShlp||"", w:17},
     {h:"Станет дней на ВБ FBO", v:r=>r.shipW? inf(r.daysAfterW):"", w:21});
   else if(W) cols.push(
     {h:"ПЕРЕМЕСТИТЬ ЕВРОСИБ → НСК-1, шт", v:r=>r.move||"", w:30, tot:"move"});
@@ -4924,10 +4810,8 @@ function exportResupplyXLSX(){
     {h:"в т.ч. добор машины", v:r=>r.topUpO||"", w:21},
     {h:"НЕ ЕДЕТ на Ozon: машину не собрать, шт", v:r=>r.rollO||"", w:32},
     {h:"Паллет Ozon",      v:r=>r.palShipO||"", w:13},
-    {h:"из них Клин",      v:r=>r.oKlin||"", w:12},
-    {h:"из них Евросиб",   v:r=>r.oNsk2||"", w:15},
-    {h:"из них Нск-1",     v:r=>r.oNsk1||"", w:13},
-    {h:"из них Мск",       v:r=>r.oMsk||"", w:11},
+    {h:"из них FBS (Ozon)", v:r=>r.oNsk1||"", w:19},
+    {h:"из них ШЛП (Ozon)", v:r=>r.oShlp||"", w:19},
     {h:"Станет дней на Ozon", v:r=>r.shipO? inf(r.daysAfterO):"", w:19});
   cols.push(
     {h:"Останется на складе", v:r=>r.rest, w:16},
@@ -4954,10 +4838,10 @@ function exportResupplyXLSX(){
     ["Направления", "ВБ FBO; Ozon «Москва и МО» (ЦФО + Питер + Юг) и «Казань / Нижний Новгород» (Приволжье; склады НН Ozon числит в кластере «Казань»). Спрос Ozon делится по кластерам; Урал, Сибирь, ДВ — не считаем"],
     ["Добор машины", "неполных машин не бывает: последнюю неполную машину добиваем до "+PALLETS_PER_TRUCK+" паллет, только если базы в ней от "+TOPUP_MIN_BASE+" паллет, и только товаром того же склада, которого после отгрузки хватит не больше чем на "+Math.round(TOPUP_MAX_DAYS/30)+" мес; иначе машина не едет целиком (колонка «не едет»), товар Ozon остаётся на складе за Ozon"],
     ["Кодов в машине", "не больше "+MAX_CODES_PER_TRUCK+" (паллет по-прежнему "+PALLETS_PER_TRUCK+")"],
-    ["Розничный резерв", RETAIL_RESERVE>0? RETAIL_RESERVE+" шт на артикул остаётся на Евросибе и Нск-1 вместе (сначала на Евросибе, недостающее — на Нск-1); на площадки уходит только то, что сверх" : "не вычитается: в выгрузке складов из 1С уже свободный остаток (розница вычтена у продавца)"],
+    ["Резерв 1С", "Берём только свободный остаток. Резерв уже вычтен."],
     ["Товары «На вывод»", "исключены из подсорта — выводим из ассортимента"],
-    ["Свои склады и маршруты", "Для новых поставок берём свободный остаток 1С. СХ Солнечногорск доступен обеим площадкам, РВБ Клин — ВБ. Для подсорта Ozon по срезу 03.12.2026 также разрешены Склад FBS и РВБ Клин. РЦ и Евросиб исключены. На листе машин остаток указан на складе отправления до сборки."],
-    ["Wildberries", "поставки на ВБ FBO — до "+RESUPPLY_DAYS+" дней запаса; что сверх, остаётся на своих складах и продаётся по FBS"],
+    ["Свои склады и маршруты", "ШЛП и FBS общие для ВБ и Ozon. Сначала распределяем Ozon, затем ВБ. Евросиб остаётся рознице. СФО и ЦФО уже назначены на Ozon. На листе машин указан свободный остаток склада отправления до сборки."],
+    ["Wildberries", "Поставки на ВБ FBO до "+RESUPPLY_DAYS+" дней запаса."],
     ["Оборачиваемость и цена", "считаются по ВСЕМУ запасу (склады WB + все свои склады + Ozon) — это отдельный вопрос от перемещения между складами"],
     ["Отгрузка", "только целыми паллетами; "+PALLETS_PER_TRUCK+" паллет и не больше "+MAX_CODES_PER_TRUCK+" кодов = машина, машина собирается с одного склада на одно направление"],
     ["Вместимость паллеты", (RD&&RD.pallets)? ("из файла продавца от "+fmtDateLong(RD.pallets.date)+(W&&O?"; у ВБ и Озона разная":" (для "+(O?"Озона":"ВБ")+")")) : "не загружена"],
@@ -7274,17 +7158,14 @@ function srRows(){
   const sups=[...new Set([...Object.keys(W),...Object.keys(O),...Object.keys(wh)])];
   return sups.map(sup=>{
     const w=W[sup]||{spd:0,stock:0,transit:0,name:""}, o=O[sup]||{spd:0,stock:0,transit:0,name:""};
-    const whB=(wh[sup]&&wh[sup].wh)||{}; const wq={msk:0,nsk1:0,nsk2:0,klin:0,ozsfo:0,ozcfo:0,retail:0,other:0};
-    Object.entries(whB).forEach(([n,q])=>{ wq[whKey(n)]+=q; });
+    const whB=wh[sup]?.wh||{}, {q:wq,shared:whShared,wbFree:whQty}=ownStock(whB);
     const whMsk=wq.msk, whNsk1=wq.nsk1, whNsk2=wq.nsk2, whKlin=wq.klin, whOther=wq.other, whNsk=whNsk1+whNsk2;
     /* ВИРТУАЛЬНЫЕ СКЛАДЫ OZON В `whQty` НЕ ВХОДЯТ, И ЭТО НЕ ОПИСКА. Этот товар уже учтён
        ОДИН раз — внутри `o.transit` (см. `ozAssignedBySup` в `mpStats`), который ниже
        складывается в `stockOz`. Добавить его ещё и сюда значит задвоить запас и завысить
        цель продаж на ВБ: база цели = ВБ + склад − недостача Озона, и товар, назначенный
        Озону, одновременно поднял бы базу и срезал недостачу. */
-    /* Клин входит в ОБЩИЙ запас (товар наш и лежит); с 27.10.2026 он отгружает и на Ozon (ЗАП-08). */
-    const whShared=Resupply.sharedFreeStock(whB);
-    const whQty=whShared+whKlin;
+
     const stockWb=w.stock||0, stockOz=(o.stock||0)+(o.transit||0);
     const total=stockWb+stockOz+whQty;
     /* `ozReach` оставлен СПРАВОЧНО (сколько запаса вообще может дойти до Ozon) и в расчёт
@@ -7356,7 +7237,7 @@ function srDecorate(rows){
        СКЛАД ОСТАВЛЕН В БАЗЕ, НО ЗА ВЫЧЕТОМ ТОГО, ЧТО С НЕГО ЗАБЕРЁТ ОЗОН: склад один на две
        площадки, и если Озону своего остатка не хватает, он добирает отсюда. Вычитаем ТОЛЬКО
        недостачу (`ozNeed − своё`), а не весь спрос Озона — иначе склад резался бы дважды.
-       `whReach` — все отгрузочные склады: с 21.09.2026 на Ozon возит Москва, с 27.10.2026 — и Клин (ЗАП-08). */
+       `whReach` — общий свободный запас для отгрузки. */
     /* ПЛАН ДЛЯ РЕПРАЙСЕРА — БЕЗ СЕЗОНА (ЗАП-18, продавец 06.11.2026: «мы смотрим на остатки и на их
        возможность дотянуть до прихода партии, сезон как вторичное условие, там заказы просто подстроятся
        под рынок»). Репрайсер держит одно число заказов в день; в пик он держит цену выше. С весами ЗАП-05
@@ -7389,7 +7270,7 @@ function srDecorate(rows){
       tgtSrc = bind? "не кончиться до партии через "+bind.t+" дн" : (sup.length? "товар и партии (для маркетплейсов "+fmt(Math.round(cum*PROD_MP_SHARE))+" шт) — на "+H+" дн" : "товар на "+H+" дн: партий нет");
     } else if(hz>0){ target=wbAvail/hz; tgtSrc="база ÷ "+hz+" дн"; }
     let verdict="none", ratio=null;
-    const fbs=(r.whMsk||0)+(r.whNsk1||0);                    // склады, с которых ВБ продаёт по FBS (Москва, Нск-1)
+    const fbs=(r.whNsk1||0)+(Resupply.currentWarehouses(RD.warehouse.date)?0:r.whMsk||0);
     const onWb=(r.stockWb||0)+wbTr+fbs;                      // чем ВБ может торговать сейчас или вот-вот
     const mg=srMarginWb()[r.sup]||null;
     /* Товара нет нигде и продаж нет (строка есть только ради статуса «партия должна была прийти» — ЗАП-15):
@@ -7529,9 +7410,9 @@ function srExtend(rows){
     const ozBo = r.ordOz>0 && r.spdOz>0 ? r.spdOz/r.ordOz : null;
     const ozNeedHz = hz>0 ? Math.max(0, r.spdOz*sd - r.stockOz) : null;   // чего не хватит Ozon до партии
     /* Что ваши склады могут дать Ozon — тот же свободный остаток, из которого отгружает подсорт
-       (resupplyRows): Москва + Нск-1 + Евросиб, на Евросибе позиции меньше NSK2_MIN_TAKE не берём,
-       розничный резерв RETAIL_RESERVE (с 18.10.2026 он 0). Клин и «Ozon СФО/ЦФО» сюда не входят:
-       их товар уже назначен площадке. Этот же склад кормит Wildberries (FBS и FBO). */
+       (resupplyRows). С 16.12 это FBS и ШЛП.
+       Евросиб оставляем рознице, Ozon СФО и ЦФО исключаем,
+       поскольку их товар уже назначен площадке. */
     const whFreeOz=r.whShared;
     let ozSt;
     if(r.spdOz<=0) ozSt="none";
@@ -7546,7 +7427,7 @@ function srExtend(rows){
     const bizTotal=(r.total||0)+wbShip;               // = «Всего товара» на «Остатках» (+ отгрузки в пути на ВБ)
     const bizDays = srSeasonReach(bizTotal,r.spd);
     /* Стороны «где лежит»: «Ozon СФО/ЦФО» — сторона Ozon (они уже внутри `ozTr`, см. ozTransitEff), ваши
-       склады — всё остальное, включая Клин (с 27.10.2026 обычный склад, ЗАП-08). Сумма = bizTotal. */
+       склады — только доступные для подсорта. Сумма = bizTotal. */
     const sideWb=(r.stockWb||0)+wbShip, sideOz=(r.stockOz||0), sideWh=(r.whQty||0);
     let bizSt;
     if(r.spd<=0) bizSt="nosale";
@@ -7913,8 +7794,7 @@ function adSupplyBySup(mp){
   }
   for(const [sup,s] of map){
     const wh=RD.warehouse?.bySup?.[sup]?.wh||{};
-    let free=Resupply.sharedFreeStock(wh);
-    if(!oz) for(const [name,qty] of Object.entries(wh)) if(whKey(name)==="klin") free+=qty;
+    const own=ownStock(wh), free=oz?own.ozFree:own.wbFree;
     const speed=Math.max(s.week,s.month);
     // При известной дате проверяем, доживёт ли имеющийся запас до поступления самой партии.
     s.days=speed>0?(s.onMarket+free+(s.receipt==null?s.inTransit:0))/speed:null;
@@ -10018,7 +9898,7 @@ function srTableOz(rows,WK){
         +`${r.spdOz>0? srDaysTxt(r.ozDays) : "—"}${r.spdOz>0? srHzSub(r) : `<span class="sub2 mut">продаж нет</span>`}</td>`
       +`<td><span class="badge ${s.cls}" title="${esc(s.tip)}"><span class="d"></span>${s.lbl}</span></td>`
       +`<td>${shipCell}${r.ozNeedHz>0? `<span class="sub2 mut" title="Сколько не хватит Ozon до выхода партии в продажу">нужно ${fmt(r.ozNeedHz)} шт</span>` : ""}</td>`
-      +`<td class="${r.whFreeOz?"":"d-zero"}" title="Свободный остаток Москвы, Нск-1 и Евросиба (на Евросибе позиции меньше ${NSK2_MIN_TAKE} шт не берём). Этот же склад кормит Wildberries.">`
+      +`<td class="${r.whFreeOz?"":"d-zero"}" title="Свободный остаток FBS и ШЛП. Этот же склад кормит Wildberries.">`
         +`${r.whFreeOz? fmt(r.whFreeOz) : "—"}`
         +`${r.ozNeedHz>0? (r.whFreeOz>=r.ozNeedHz? `<span class="sub2 delta-up">закроют нужду</span>` : `<span class="sub2 delta-down">не хватит ${fmt(r.ozNeedHz-r.whFreeOz)}</span>`) : ""}</td>`
       +srBatchCell(r)+srProdCell(r)+`</tr>`;
@@ -10035,10 +9915,10 @@ function srKpisAll(rows,WK){
   return [
     {lbl:"Всего: товар бизнеса, шт", val:fmt(tot),
       tip:"Весь товар по выбранным позициям, каждая штука один раз:\n"
-        +"ВБ — склады FBO, в пути, собрано на Клину: "+fmt(sum(rows,r=>r.sideWb))+" шт\n"
+        +"ВБ — склады FBO и в пути: "+fmt(sum(rows,r=>r.sideWb))+" шт\n"
         +"Ozon — склады и в пути (с назначенным на «Ozon СФО/ЦФО»): "+fmt(sum(rows,r=>r.sideOz))+" шт\n"
         +"Ваши склады: "+fmt(sum(rows,r=>r.sideWh))+" шт\n\n"
-        +"Это та же сумма, что «Всего товара» на вкладке «Остатки» по тем же позициям. Разбивка там другая: Клин и «Ozon СФО/ЦФО» "
+        +"Это та же сумма, что «Всего товара» на вкладке «Остатки» по тем же позициям. В «Остатках» «Ozon СФО/ЦФО» "
         +"показаны внутри ваших складов, а здесь отнесены к площадке, на которую товар уже назначен."},
     {lbl:"Всего: продаж в день, шт", val:srNum1(sp),
       delta:`<div class="delta" style="background:var(--surface-2);color:var(--text-2)">ВБ ${lp(sw)}% · Ozon ${lp(so)}%</div>`,
@@ -10097,7 +9977,7 @@ function srSeasonTxt(){ const RU={"01":"январь","02":"февраль","03"
 // заказ производству и партии (ЗАП-15) — одинаково на всех трёх видах
 function srProdTxt(){ const P=(RD&&RD.prodOrders)||null;
   return ["Партия — по файлу заказов на производство"+(P? " от "+fmtDate(P.date) : "")+": едет — дата приезда на маркетплейс. Приход ловим сами по росту остатков ваших складов (ведомости 1С"+(P&&P.arrivalsAt? " по "+fmtDate(P.arrivalsAt) : "")+"), в том числе частями: «пришло N из M · ждём ещё K»; пришедшее — уже в остатке склада, в «Приедет» только то, что ещё не пришло. Пришло, а на ВБ или Ozon запаса меньше чем на "+PROD_MP_LOW+" дн — «отгрузить». Прошлые партии, которых нет ни в остатке, ни в продажах, — «должны были прийти, их нет, ждём без срока», в запас не считаются. Новой партии нет — горизонт "+PROD_LEAD+" дней: раньше новый заказ не придёт.",
-    "Заказ производству (колонка «Заказ», с 10.11.2026): от подачи заказа до появления на маркетплейсе — около "+Math.round(PROD_LEAD/30)+" месяцев, товара должно хватать на "+Math.round(PLAN_HZ/30)+". Запас = товар для маркетплейсов: площадки и в пути + Клин, Нск-1, Москва и «Ozon СФО/ЦФО» (Евросиб у товаров «RF/WB» — розница, не считаем; у товаров «WB» — считаем); партии, которые едут, — "+Math.round(PROD_MP_SHARE*100)+"% в день выхода в продажу (остальное рознице). Расход — продажи ВБ + Ozon в день с сезоном (динамики розницы нет). Товар кончится раньше, чем придёт заказ, поданный сегодня, — «Заказать срочно» (и сколько дней будет без товара); иначе «подать до» = день, когда товар кончится, минус "+Math.round(PROD_LEAD/30)+" месяца (ближе "+PROD_SOON+" дн — предупреждение). Сколько = продажи ВБ + Ozon за "+Math.round(PROD_COVER/30)+" месяцев после прихода − остаток к приходу − партии, которые придут в эти полгода, вверх до контейнера; розничную часть добавляете сами. Кода нет в файле — «нет в заказе», сигнал не считаем (кроме кодов, по которым вы просили рассчитать новый заказ)."]; }
+    "Заказ производству (колонка «Заказ», с 10.11.2026): от подачи заказа до появления на маркетплейсе — около "+Math.round(PROD_LEAD/30)+" месяцев, товара должно хватать на "+Math.round(PLAN_HZ/30)+". Запас = товар для маркетплейсов: площадки и в пути + ШЛП, FBS и «Ozon СФО/ЦФО» (Евросиб у товаров «RF/WB» — розница, не считаем; у товаров «WB» — считаем); партии, которые едут, — "+Math.round(PROD_MP_SHARE*100)+"% в день выхода в продажу (остальное рознице). Расход — продажи ВБ + Ozon в день с сезоном (динамики розницы нет). Товар кончится раньше, чем придёт заказ, поданный сегодня, — «Заказать срочно» (и сколько дней будет без товара); иначе «подать до» = день, когда товар кончится, минус "+Math.round(PROD_LEAD/30)+" месяца (ближе "+PROD_SOON+" дн — предупреждение). Сколько = продажи ВБ + Ozon за "+Math.round(PROD_COVER/30)+" месяцев после прихода − остаток к приходу − партии, которые придут в эти полгода, вверх до контейнера; розничную часть добавляете сами. Кода нет в файле — «нет в заказе», сигнал не считаем (кроме кодов, по которым вы просили рассчитать новый заказ)."]; }
 function srHowTo(mp){
   const band=Math.round(SR_BAND*100), hz=srHzTxt(), WK=srWeeks(mp), ss=srSeasonTxt(), pr=srProdTxt();
   const wk=WK? "«Неделя "+srWkShort(WK.curFrom,WK.curTo)+"» — заказы в штуках за последнюю закрытую неделю ("+srWkRange(WK.curFrom,WK.curTo)+") против предыдущей ("+srWkRange(WK.prevFrom,WK.prevTo)+"). Идущая неделя в сравнение не входит." : "";
@@ -10108,16 +9988,16 @@ function srHowTo(mp){
       "Продаж в день = заказы за 7 дней ÷ 7 × % выкупа Ozon"+(bi.all? " (замер "+pct(bi.all)+" за "+fmtDate(bi.from)+"–"+fmtDate(bi.to)+"; у товара с 10+ закрытыми заказами — свой)." : "."),
       "Хватит дней = запас на Ozon ÷ продаж в день.",
       "Сравниваем с горизонтом ("+hz+"). Хватает — «Хватит до партии». Не хватает и запаса меньше чем на "+OZ_LEAD_DAYS+" дн (столько идёт поставка до продажи) — «Отгружать сейчас». Не хватает, но срок поставки перекрыт — «Кончится до партии», отгрузить через «хватит дней − "+OZ_LEAD_DAYS+"».",
-      "«Склады дадут» — свободный остаток Москвы, Нск-1 и Евросиба (на Евросибе позиции меньше "+NSK2_MIN_TAKE+" шт не берём). Этот же склад кормит и Wildberries."],
+      "«Склады дадут» — свободный остаток FBS и ШЛП. Этот же склад кормит и Wildberries."],
       notes:["Цену на Ozon здесь не оцениваем: пока на ВБ есть остаток, Ozon следует за ценой ВБ ради индекса. Где остатка на ВБ нет, репрайсер Ozon держит план заказов в день — его считаем отдельно по выгрузке репрайсера (с 06.11.2026).",
         "Сколько везти машинами и с какого склада — вид «Подсорт со склада» на вкладке «Оборачиваемость».", ss, wk].concat(pr).filter(Boolean)};
   }
   if(mp==="all") return {title:"Как считается — Всего (бизнес по коду 1С)", steps:[
-      "Товар бизнеса = склады ВБ (FBO) + в пути на ВБ + Ozon (остаток и в пути) + ваши склады. Каждая штука один раз: Клин и «Ozon СФО/ЦФО» не задваиваются — та же сумма, что «Всего товара» на вкладке «Остатки».",
+      "Товар бизнеса = склады ВБ (FBO) + в пути на ВБ + Ozon (остаток и в пути) + ваши склады. Каждая штука один раз: «Ozon СФО/ЦФО» учитываются один раз — та же сумма, что «Всего товара» на вкладке «Остатки».",
       "Продаж в день = продажи ВБ + продажи Ozon (заказы за 7 дней × % выкупа своей площадки).",
       "Хватит дней = товар бизнеса ÷ продаж в день.",
       "«До партии»: хватит дней сравниваем с горизонтом ("+hz+"). Меньше — «Не хватит»; заметно больше (темп ниже нужного больше чем на "+band+"%) — «Избыток»; между — «Хватит».",
-      "«Лежит / продаётся»: верхняя полоска — где лежит товар (ВБ вместе с Клином · Ozon вместе с назначенным · ваши склады), нижняя — где он продаётся (ВБ · Ozon). Перекос показывает, на какой площадке действовать."],
+      "«Лежит / продаётся»: верхняя полоска — где лежит товар (ВБ · Ozon вместе с назначенным · ваши склады), нижняя — где он продаётся (ВБ · Ozon). Перекос показывает, на какой площадке действовать."],
       notes:["«Что делать» собран из двух других видов: цена — только на ВБ (вид «Wildberries»), на Ozon — отгрузка (вид «Ozon»).", ss, wk].concat(pr).filter(Boolean)};
   return {title:"Как считается — Wildberries (план продаж для репрайсера)", steps:[
       "База — то, что Wildberries может продать до партии: склады ВБ (FBO) + отгрузки на ВБ в пути + ваши склады.",
@@ -10127,7 +10007,7 @@ function srHowTo(mp){
       "Сравниваем с заказами за последние 7 дней по порогам самого репрайсера (стратегия «План-факт»): больше 125% цели — «Поднять цену», меньше 75% — «Разогнать», между — «Держать». Под целью — план в репрайсер (цель целым числом, без рамки) и что репрайсер с ним сделает. Ниже минимальной цены репрайсер не опустит — она держит маржу; «Разогнать · маржа < 10%» — маржу после рекламы съедает реклама."],
     notes:["План только для Wildberries: ценой вы управляете на ВБ, Ozon следует за ней ради индекса.",
       "«Не хватит и Озону» — Ozon один выберет весь ваш склад до партии: даже без продаж на ВБ товара не хватит. Поднятие цены поможет лишь частично.",
-      "«Отгрузить на ВБ» — на ВБ (FBO, в пути, склады FBS) товара нет или меньше чем на неделю, а на Клину/Евросибе (МП) есть: темп держит наличие, а не цена. «Разогнать · маржа < 10%» — товара с запасом, репрайсер опустит цену не ниже минимальной; маржу после рекламы съедает реклама. «Нет товара» — нет ни на ВБ, ни на складах.",
+      "«Отгрузить на ВБ» — на ВБ (FBO, в пути, склады FBS) товара нет или меньше чем на неделю, а на ШЛП есть: темп держит наличие, а не цена. «Разогнать · маржа < 10%» — товара с запасом, репрайсер опустит цену не ниже минимальной; маржу после рекламы съедает реклама. «Нет товара» — нет ни на ВБ, ни на складах.",
       "«Хватит на ВБ» = база ÷ нынешние продажи в день; меньше горизонта — товар кончится раньше партии.", ss, wk].concat(pr).filter(Boolean)};
 }
 function renderSrHowTo(mp){
@@ -10179,7 +10059,7 @@ function exportStockRateXLSX(){
       {h:"СТАТУС OZON",v:r=>SR_OZ_ST[r.ozSt].lbl,w:20},
       {h:"Отгрузить через, дн",v:r=>r.ozSt==="ship"? "СРОЧНО" : (r.ozSt==="short"||r.ozSt==="nohz")? Math.max(0,r.shipIn) : "",w:19},
       {h:"Не хватит до партии, шт",v:r=>r.ozNeedHz!=null? Math.round(r.ozNeedHz):"",w:22},
-      {h:"Склады дадут (Мск + Нск-1 + Евросиб), шт",v:r=>r.whFreeOz,w:38},
+      {h:"Склады дадут (FBS + ШЛП), шт",v:r=>r.whFreeOz,w:38},
       {h:"Заказы Ozon "+wkH+", шт",v:r=>r.wkOz[0],w:22},{h:"Заказы Ozon "+wkP+", шт",v:r=>r.wkOz[1]==null?"":r.wkOz[1],w:22},
       {h:"Изменение, %",v:r=>wkPct(r.wkOz),w:13}]).concat(batch);
   } else if(mp==="all"){ name="Всего"; file="запас-и-темп-всего.xlsx";
@@ -10187,7 +10067,7 @@ function exportStockRateXLSX(){
     cols=head.concat([
       {h:"Код 1С",v:r=>r.sup,w:12},{h:"Артикул ВБ",v:r=>r.wbSku||"",w:13}, fac,
       {h:"ТОВАР БИЗНЕСА, шт",v:r=>r.bizTotal,w:18},
-      {h:"ВБ: FBO + в пути + Клин, шт",v:r=>r.sideWb,w:26},
+      {h:"ВБ: FBO + в пути, шт",v:r=>r.sideWb,w:26},
       {h:"Ozon: склады + в пути, шт",v:r=>r.sideOz,w:24},
       {h:"Ваши склады, шт",v:r=>r.sideWh,w:16},
       {h:"Лежит на ВБ, %",v:r=>sh(r.sideWb,r.bizTotal),w:14},{h:"Лежит на Ozon, %",v:r=>sh(r.sideOz,r.bizTotal),w:16},
@@ -10256,9 +10136,10 @@ function exportStockXLSX(){
     {h:"Код 1С",v:r=>r.sup,w:14},{h:"Артикул ВБ",v:r=>r.sku||"",w:13},{h:"Код фабрики",v:r=>facCode(r.sup),w:16},
     {h:"Склады ВБ (FBO), шт",v:r=>r.fbo,w:20},
     {h:"В пути на ВБ, шт"+wayH,v:r=>r.wbTransit==null? "" : r.wbTransit,w:live?18:30},
-    {h:"Москва, шт",v:r=>r.msk,w:12},{h:"Нск-1 (FBS), шт",v:r=>r.nsk1,w:16},
-    {h:"Евросиб, шт",v:r=>r.nsk2,w:13},{h:"РВБ Клин, шт",v:r=>r.klin,w:14},
-    {h:"Назначено на Ozon (СФО/ЦФО), шт",v:r=>r.ozAsg,w:32},
+    {h:"FBS, шт",v:r=>r.nsk1,w:12},{h:"Склад ШЛП, шт",v:r=>r.shlp,w:16},
+    {h:"Склад Евросиб (розница), шт",v:r=>r.nsk2,w:28},
+    {h:"Ozon СФО, шт",v:r=>r.ozsfo,w:16},{h:"Ozon ЦФО, шт",v:r=>r.ozcfo,w:16},
+    ...(rows.some(r=>r.msk||r.klin)?[{h:"Москва (архив), шт",v:r=>r.msk,w:22},{h:"Клин (архив), шт",v:r=>r.klin,w:20}]:[]),
     {h:"Ozon, шт",v:r=>r.oz,w:12},{h:"В пути на Ozon, шт"+wayH,v:r=>r.ozTransit==null? "" : r.ozTransit,w:live?19:31},
     {h:"Из ВСЕГО вычтено (та же партия в двух отчётах), шт",v:r=>r.ozDup||"",w:48},
     {h:"ВСЕГО, шт",v:r=>r.total,w:13},
@@ -10276,7 +10157,7 @@ function exportStockXLSX(){
     ["Ключ строки","код 1С — товар физически один, а витрин две"],
     ["Склады ВБ (FBO)","остаток на складах Wildberries"],
     ["В пути на ВБ","журнал отгрузок: товар отправлен, но ещё не принят. ВБ этот путь не показывает вовсе, поэтому отгрузка отмечается отдельно, а приёмка засчитывается по росту остатка"],
-    ["Ваши склады","ведомость 1С: Москва (СХ и РЦ Солнечногорск), Нск-1, Евросиб, РВБ Клин — все отгружают на обе площадки"],
+    ["Ваши склады","Подсорт ВБ и Ozon со свободных остатков FBS и ШЛП. Евросиб оставляем рознице. На старых срезах видны и прежние склады."],
     ["Назначено на Ozon (СФО/ЦФО)","виртуальные склады ведомости 1С: контейнер уже распределён по направлениям и ждёт машины. Товар лежит у вас, поэтому входит в «Ваши склады»"],
     ["В пути на Ozon","заявки на поставку + партии в пути, их показывает сам Ozon"],
     ["Почему из ВСЕГО вычитается","«Назначено на Ozon» и заявка Ozon — это ОДНА партия, увиденная двумя отчётами: сначала она появляется у вас в ведомости, потом Ozon создаёт поставку и показывает её у себя, а товар всё ещё на складе. Складывать их нельзя, поэтому в «ВСЕГО» пересечение считается один раз"],
@@ -10309,7 +10190,7 @@ const SR_VERDICT={
   up:{lbl:"Поднять цену",cls:"critical",tip:"На ВБ заказов больше 125% цели (порог репрайсера): запаса не хватит до выхода партии в продажу. Репрайсер сам поднимет цену, если план в нём не выше цели; иначе проверьте план и ценовой коридор."},
   down:{lbl:"Разогнать",cls:"warning",tip:"На ВБ заказов меньше 75% цели (порог репрайсера): к выходу партии останется лишнее. Репрайсер с планом на уровне цели сам опустит цену; рычаги — цена и реклама."},
   hold:{lbl:"Держать",cls:"good",tip:"Заказы на ВБ в пределах 75–125% цели — репрайсер цену держит, менять ничего не нужно."},
-  ship:{lbl:"Отгрузить на ВБ",cls:"warning",tip:"На ВБ (склады FBO, в пути и ваши склады FBS — Москва, Нск-1) товара нет или меньше чем на неделю продаж, а на Клину / Евросибе (МП) он есть. Темп ограничен наличием, а не ценой: сначала отгрузка (подсорт), цену не трогать."},
+  ship:{lbl:"Отгрузить на ВБ",cls:"warning",tip:"На ВБ (склады FBO, в пути и ваши склад FBS) товара нет или меньше чем на неделю продаж, а на ШЛП он есть. Темп ограничен наличием, а не ценой: сначала отгрузка (подсорт), цену не трогать."},
   lowm:{lbl:"Разогнать · маржа < 10%",cls:"warning",tip:"Заказов меньше 75% цели — товара больше, чем уйдёт по нынешнему темпу: репрайсер опустит цену, но не ниже минимальной (она держит маржу). Маржа ВБ за 7 дней после рекламы ниже 10% — её съедает реклама (под бейджем — маржа до рекламы): пересмотрите кампанию."},
   nostock:{lbl:"Нет товара",cls:"nodata",tip:"Ни на складах ВБ, ни в пути на ВБ, ни на ваших складах товара нет — цену судить не о чем. Когда придёт — колонка «Партия»."},
   none:{lbl:"—",cls:"nodata",tip:"Горизонт не задан: неизвестно, когда партия выйдет в продажу."}};
@@ -14196,6 +14077,7 @@ function stkRows(W){
     return {sup:s, name:m.name, cat:m.cat, sku:m.sku,
       fbo:a.fbo, oz:a.oz, wh:a.wh,
       msk:w.msk||0, nsk1:w.nsk1||0, nsk2:(w.nsk2||0)+(w.retail||0), klin:w.klin||0, whOther:w.other||0, ozAsg:ozA, ozDup:dup,
+      shlp:w.shlp||0, ozsfo:w.ozsfo||0, ozcfo:w.ozcfo||0, dShlp:dWk("shlp"), dOzS:dWk("ozsfo"), dOzC:dWk("ozcfo"),
       wbTransit:wbT, ozTransit:oT,
       total:a.fbo+a.oz+a.wh+(wbT||0)+(oT||0)-dup,
       dFbo:dOf("fbo"), dOz:dOf("oz"), dWh:dOf("wh"),
@@ -14389,12 +14271,13 @@ function renderStockTab(){
       +R("&nbsp;&nbsp;ушло (продано ≈ "+nf.format(fO.sold)+")",fO.n? "≈ −"+sh(fO.out) : "—"))
     +`<div class="t-note">Остаток падает от продаж и растёт от приёмки поставки: пришло ≈ изменение + продано между замерами. Замер: ВБ — ${fmtDate(fboAt)}, Ozon — ${fmtDate(ozAt)} (отчёты по остаткам).</div>`;
   const tipWh=`<div class="t-hd">Ваши склады по ведомости 1С${whAt? " на "+fmtDateLong(whAt) : ""}</div>`
-    +(whAt? R("Москва (Солнечногорск)",sh(sMsk))+R("Нск-1 (FBS)",sh(sN1))+R("Евросиб (розница, в расчёт МП не идёт)",sh(sN2))
-      +R("РВБ Клин",sh(sKl))+R("Назначено на Ozon (СФО/ЦФО)",sh(sAsg))
+    +(whAt? R("FBS",sh(sN1))+R("Склад ШЛП",sh(sum(r=>r.shlp)))+R("Склад Евросиб (розница)",sh(sN2))
+      +(sMsk?R("Москва (архив)",sh(sMsk)):"")+(sKl?R("Клин (архив)",sh(sKl)):"")
+      +R("Назначено на Ozon СФО",sh(sum(r=>r.ozsfo)))+R("Назначено на Ozon ЦФО",sh(sum(r=>r.ozcfo)))
       +(sOth? R("Прочие склады",sh(sOth)) : "")
       +R("= Ваши склады",sh(sWh),"t-sep")
       +chgBlock("", dW)
-      +`<div class="t-note">Клин и «Ozon СФО/ЦФО» уже назначены площадкам: товар лежит у вас, но в отгрузку не идёт.</div>`
+      +`<div class="t-note">Свободные остатки FBS и ШЛП доступны обеим площадкам. СФО и ЦФО уже назначены на Ozon.</div>`
     : `<div class="t-p">На ${fmtDateLong(W.to)} ведомостей 1С ещё не было: первая — ${fmtDateLong(srcDays.wh[0]||null)}.</div>`);
   const tipWay=`<div class="t-hd">Отправлено, но на площадке ещё не появилось</div>`
     +(live? R("На Wildberries — журнал отгрузок",sh(sWbT))+R("На Ozon — заявки и партии в пути",sh(sOzT))
@@ -14426,7 +14309,7 @@ function renderStockTab(){
   // складывание и память открытого состояния — общий компонент wireHowtoFold (data-fold="stk")
   document.getElementById("stkHowTo").innerHTML=`<ol class="hf-steps">`
     +[`<b>Период.</b> Чипы 7 / 14 / 30 дней или календарь. Плитки и таблица — остаток на последний день периода, «Изменение» (колонка Δ) — насколько он сдвинулся с первого дня. Дни без данных в календаре заштрихованы.`,
-      `<b>Где лежит товар.</b> Строка — код 1С: товар один, витрин две. Колонки — места: склады ВБ · ваши склады (Москва, Нск-1, Евросиб, Клин, «→Ozon») · склады Ozon · в пути. Клик по категории раскрывает товары.`,
+      `<b>Где лежит товар.</b> В каждой строке один код 1С. В своих складах показаны FBS, ШЛП, розница Евросиба и назначенные Ozon СФО и ЦФО. На старых срезах видны прежние склады.`,
       `<b>Куда уехало.</b> Блок «Движение товара»: минус на вашем складе и плюс на площадке — поставку приняли; минус без плюса — товар едет и ещё не принят (колонка «Ждём»).`,
       `<b>Пришло и ушло.</b> «Приходы и отгрузки» и график «Движение» делят движение каждого места на две части: вверх — пришло (на площадке — пополнение, машина ≈ 900 шт), вниз — ушло (на площадке — продажи, у вас — отгрузка, FBS и резерв). На площадке пришло ≈ изменение остатка + продано между замерами.`]
       .map(s=>`<li>${s}</li>`).join("")+`</ol>`
@@ -14443,12 +14326,12 @@ function renderStockTab(){
      входят: остаток у них 0, а сдвиг за период — настоящий, и Δ таблицы обязана сходиться с плиткой. */
   const byCat={};
   rows.forEach(r=>{ (byCat[r.cat]||(byCat[r.cat]=[])).push(r); });
-  const KEYS=["fbo","oz","wh","msk","nsk1","nsk2","klin","ozAsg","wbTransit","ozTransit","total"];
+  const KEYS=["fbo","oz","wh","msk","nsk1","nsk2","klin","shlp","ozsfo","ozcfo","ozAsg","wbTransit","ozTransit","total"];
   /* ИЗМЕНЕНИЕ В КАЖДОМ СТОЛБЦЕ (продавец 28.10.2026: «дельта, когда она общая, непонятно… нужно в разрезе столбца,
      где прибавление, а где убыток, иначе не понятно, в каком из направлений был приход или уход»). Под цифрой
      места — её сдвиг за период (зелёный — прибавилось, красный — убыло); null — место не сравнивается (замера на
      начало периода не было). У ВБ и Ozon в подсказке ячейки — пришло / ушло / продано (`stkFlows`). */
-  const DK=["dFbo","dOz","dMsk","dNsk1","dNsk2","dKlin","dAsg"];
+  const DK=["dFbo","dOz","dMsk","dNsk1","dNsk2","dKlin","dAsg","dShlp","dOzS","dOzC"];
   const sumD=(list,k)=>list.some(r=>r[k]!=null)? list.reduce((x,r)=>x+(r[k]||0),0) : null;
   const flowBy={fbo:{},oz:{}};
   ["fbo","oz"].forEach(k=>(F[k]||[]).forEach(e=>{ if(e.broken) return;
@@ -14473,8 +14356,9 @@ function renderStockTab(){
   const th=(h,extra)=>`<th${extra||""}>${h}</th>`;
   const subD=W.same? "" : ` · <span class="stk-d-key up">+</span>/<span class="stk-d-key dn">−</span> под цифрой — изменение с ${stkDM(W.start.date)}`;
   let html=`<thead><tr><th class="metric">Категория / товар<span class="th-sub">остаток на ${fmtDate(W.to)}${subD}</span></th>`
-    +th("Склады ВБ")+th("В пути ВБ"+wayS,wayT)+th("Москва")+th("Нск-1")+th("Евросиб",` title="Розница (ЗАП-19): товар розничных магазинов, на маркетплейсы с него не везём — в подсорт, план заказов и запас маркетплейсов не входит"`)+th("Клин")
-    +th("→Ozon",` title="Назначено на Ozon: лежит у вас на виртуальных складах «Ozon СФО/ЦФО» и ждёт машины. Входит в ваши склады."`)
+    +th("Склады ВБ")+th("В пути ВБ"+wayS,wayT)+th("FBS")+th("Склад ШЛП")+th("Евросиб",` title="Только розница"`)
+    +(sMsk||sKl? th("Москва (архив)")+th("Клин (архив)"):"")
+    +th("Ozon СФО",` title="Назначено на Ozon"`)+th("Ozon ЦФО",` title="Назначено на Ozon"`)
     +th("Ozon")+th("В пути Ozon"+wayS,wayT)+th("ВСЕГО")+th(dHead,dTitle)+`</tr></thead><tbody>`;
   const way=v=>live? stkNum(v) : `<span class="muted" title="«В пути» истории не имеет">—</span>`;
   const dSub=d=>(d==null||!d)? "" : `<span class="stk-d ${d>0?"up":"dn"}">${stkSigned(d)}</span>`;
@@ -14482,9 +14366,10 @@ function renderStockTab(){
   /* Ячейки мест одной строки (итог, категория, товар): цифра остатка и под ней — её изменение. */
   const cells=(o,bold,asgTitle)=>{ const B=v=>bold? `<b>${v}</b>` : v;
     return `<td${fTip("Склады ВБ",o.fW,o.dFbo)}>${B(stkNum(o.fbo))}${dSub(o.dFbo)}</td><td>${B(way(o.wbTransit))}</td>`
-      +`<td>${B(stkNum(o.msk))}${dSub(o.dMsk)}</td><td>${B(stkNum(o.nsk1))}${dSub(o.dNsk1)}</td>`
-      +`<td>${B(stkNum(o.nsk2))}${dSub(o.dNsk2)}</td><td>${B(stkNum(o.klin))}${dSub(o.dKlin)}</td>`
-      +`<td class="${(o.ozAsg||o.dAsg)?"":"d-zero"}"${asgTitle||""}>${B(stkNum(o.ozAsg))}${dSub(o.dAsg)}</td>`
+      +`<td>${B(stkNum(o.nsk1))}${dSub(o.dNsk1)}</td><td>${B(stkNum(o.shlp))}${dSub(o.dShlp)}</td>`
+      +`<td>${B(stkNum(o.nsk2))}${dSub(o.dNsk2)}</td>`
+      +(sMsk||sKl? `<td>${B(stkNum(o.msk))}${dSub(o.dMsk)}</td><td>${B(stkNum(o.klin))}${dSub(o.dKlin)}</td>`:"")
+      +`<td${asgTitle||""}>${B(stkNum(o.ozsfo))}${dSub(o.dOzS)}</td><td${asgTitle||""}>${B(stkNum(o.ozcfo))}${dSub(o.dOzC)}</td>`
       +`<td${fTip("Склады Ozon",o.fO,o.dOz)}>${B(stkNum(o.oz))}${dSub(o.dOz)}</td><td>${B(way(o.ozTransit))}</td>`; };
   /* СТРОКА «ИТОГО» ПЕРВОЙ И ЗАКРЕПЛЁННОЙ. Без неё продавец сопоставил KPI «Всего товара»
      (116 970) с первой строкой таблицы — «Пушкары» 80 942 — и решил, что цифры разъехались
@@ -14495,7 +14380,7 @@ function renderStockTab(){
   T.fW=flowOf(rows,"fbo"); T.fO=flowOf(rows,"oz");
   T.dTotal=cats.some(c=>c.dTotal!=null)? cats.reduce((a,c)=>a+(c.dTotal||0),0) : null;
   if(!nVis){
-    html+=`<tr><td colspan="12"><div class="empty-hint">Под текущий поиск и категории не попал ни один товар`
+    html+=`<tr><td colspan="${sMsk||sKl?14:12}"><div class="empty-hint">Под текущий поиск и категории не попал ни один товар`
       +` с остатком на ${fmtDateLong(W.to)}. Очистите поиск или выберите «Все категории».</div></td></tr></tbody>`;
   } else {
     html+=`<tr class="stk-total"><td class="metric"><b>ИТОГО</b> `
@@ -14587,13 +14472,13 @@ function stkFlows(codes,W){
         set.forEach(c=>{ const r=H[a.date].reserve[c]; if(r) reserve+=r.qty||0; }); }
       out[k].push({k, date:a.date, from:b.date, gap:Math.round((new Date(a.date)-new Date(b.date))/864e5),
         d, inc, out:Math.max(0,inc-d), sold:Math.round(sold), byCode, reserve,
-        broken:bad.has(days[i])||bad.has(days[i-1])});
+        broken:bad.has(days[i])||bad.has(days[i-1])||(k==="wh" && Resupply.currentWarehouses(a.date)!==Resupply.currentWarehouses(b.date))});
     }
   });
   return out;
 }
 
-/* ОТКУДА УБЫЛО — раскладка падения по СВОИМ складам (Евросиб / Нск-1 / Москва / РЦ / Клин).
+/* Поимённая раскладка изменения складских остатков.
    `whHistory` хранит `bySup[код].wh = {склад: шт}`, поэтому разрез есть с первой же ведомости. */
 function stkWhDelta(sup,from,to){
   const H=RD.whHistory||{};
@@ -14670,19 +14555,29 @@ function renderStockMove(rows,W){
   const byDate={}; stockSeries().snaps.forEach(s=>byDate[s.date]=s);
   const A=byDate[to], B=byDate[from];
   const sold=stkSoldByCode(from,to);
-  const gapTxt=`с ${fmtDate(from)} по ${fmtDate(to)}`;
+  // При смене ведомости сохраняем движение до и после перехода, но не сам разрыв.
+  const first=whDays.find(d=>Resupply.currentWarehouses(d));
+  const transition=first && from<first && first<=to ? whDays[whDays.indexOf(first)-1] : null;
+  const gapTxt=`с ${fmtDate(from)} по ${fmtDate(to)}`+(transition?" · смена складов "+fmtDate(first)+" исключена из движения 1С":"");
   const ordLast=((RD.orderSeries&&RD.orderSeries.dates)||[]).slice(-1)[0]||"";
 
-  const WHN={msk:"Москва",nsk1:"Нск-1",nsk2:"Нск-2",retail:"Евросиб (розница)",klin:"РВБ Клин"};
+  const WHN={shlp:"Склад ШЛП",msk:"Москва",nsk1:"FBS",nsk2:"Нск-2",retail:"Евросиб (розница)",klin:"РВБ Клин"};
   const whShort=n=>WHN[whKey(n)]||n;
   const mv=rows.map(r=>{
     const a=(A&&A.sup[r.sup])||{fbo:0,oz:0,wh:0}, b=(B&&B.sup[r.sup])||{fbo:0,oz:0,wh:0};
-    const gone=(b.wh||0)-(a.wh||0);
+    const whBy=stkWhDelta(r.sup,from,to);
+    let gone=(b.wh||0)-(a.wh||0);
+    if(transition){
+      for(const [w,delta] of Object.entries(stkWhDelta(r.sup,transition,first))){
+        whBy[w]=(whBy[w]||0)-delta;
+        gone+=delta;
+      }
+    }
     const dFbo=a.fbo-b.fbo, dOz=a.oz-b.oz;
     const toWb=dFbo+Math.round(sold.wb[r.sup]||0);
     const toOz=dOz+Math.round(sold.oz[r.sup]||0);
     const arrived=Math.max(0,toWb)+Math.max(0,toOz);
-    return {...r, gone, dFbo, dOz, toWb, toOz, arrived, whBy:stkWhDelta(r.sup,from,to), clu:stkClusterDelta(r.sup,from,to)};
+    return {...r, gone, dFbo, dOz, toWb, toOz, arrived, whBy, clu:stkClusterDelta(r.sup,from,to)};
   /* В СТРОКУ ПУСКАЕМ ТОЛЬКО РЕАЛЬНОЕ ПЕРЕМЕЩЕНИЕ: либо товар ушёл со склада, либо ВЫРОС ОСТАТОК
      площадки. Поправка на продажи нужна, чтобы не занижать приход, но сама по себе признаком
      прихода не является: у ходового товара остаток держится ровно, и «Δ + продано» даёт
