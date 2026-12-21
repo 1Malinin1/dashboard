@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const {create,warehouseStock,sourcesFor} = require('../../calc/resupply.js');
+const {create,warehouseStock,shipmentStock,sourcesFor} = require('../../calc/resupply.js');
 
 // Первые пять срочных кодов и 14 паллет шестого дают 19.
 // Только сочетание с кодами из следующей группы проходит порог 20.
@@ -18,6 +18,25 @@ function checkRouteRegroup(){
   assert.equal(stock.q.retail,755);
   assert.equal(warehouseStock(mixed,'2026-12-15').wbFree,700);
   assert.equal(warehouseStock(mixed,'2026-12-15').ozFree,100);
+  // Намеренно противоречивый срез. Свободный остаток не может вырасти из-за отрицательного резерва.
+  const date='2026-12-21', free={'Склад FBS':240,'Склад ШЛП':6,'Склад Евросиб':125,'Ozon ЦФО':40};
+  const held={'Склад FBS':10,'Склад ШЛП':-6};
+  const rd={warehouse:{date,bySup:{A:{wh:free}}},whHistory:{[date]:{reserve:{A:{wh:held}}}}};
+  const checked=shipmentStock(rd,'A');
+  assert.equal(checked.available,240);
+  assert.equal(checked.issues[0].excluded,6);
+  assert.equal(checked.sourceFree.shlp,0);
+  assert.equal(checked.sourceFree.nsk1,240);
+  assert.equal(free['Склад ШЛП'],6);
+  held['Склад ШЛП']=-2;
+  assert.equal(shipmentStock(rd,'A').sourceFree.shlp,4);
+  held['Склад ШЛП']=-10;
+  assert.equal(shipmentStock(rd,'A').sourceFree.shlp,0);
+  held['Склад FBS']=-24;
+  assert.equal(shipmentStock(rd,'A').available,216);
+  rd.warehouse.date='2026-12-22';
+  assert.equal(shipmentStock(rd,'A').available,246,'Чужая дата резерва');
+  assert.equal(shipmentStock(rd,'A').issues.length,0);
   for(const extra of [0, 9, 10]){
     const rows=[1,1,1,1,1,14,4,2,1].map((base,i)=>{
       const free=i===5?extra:0;

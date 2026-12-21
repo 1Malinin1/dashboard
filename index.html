@@ -411,7 +411,10 @@
     color:var(--text-1);margin-bottom:8px}
   /* пометка «план не зависит от фильтров» — тем же размером, но спокойным цветом */
   .truckplan .tp-title .tp-note{font-weight:600;text-transform:none;letter-spacing:0;color:var(--muted)}
-  .truckplan .tp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px}
+  .truckplan .tp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:10px}
+  .truckplan .tp-grid.tp-four{grid-template-columns:repeat(2,minmax(0,1fr))}
+  @media(min-width:1100px){.truckplan .tp-grid.tp-four{grid-template-columns:repeat(4,minmax(0,1fr))}}
+  @media(max-width:650px){.truckplan .tp-grid.tp-four{grid-template-columns:1fr}}
   .truckplan .tp-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:11px 13px;
     box-shadow:var(--shadow-sm),inset 0 1px 0 var(--hl)}
   .truckplan .tp-head{font-weight:700;font-size:13px;color:var(--text-1);margin-bottom:3px}
@@ -1095,6 +1098,20 @@
      переносится сам, а не выталкивает «Скачать Excel» одну на следующую строку. Только здесь: общим
      правилом счётчик на «Рекламе» Ozon (сегмент и кнопка там спрятаны) отъедал ширину у поиска. */
   #turnCount{flex:1 1 240px;min-width:0;text-align:right;white-space:normal}
+  /* В подсорте сводка всегда в собственной строке. Проверки склада стоят отдельно от кнопок. */
+  .resupply-tools #turnCount{order:1;flex-basis:100%;text-align:left;margin-left:0}
+  .resupply-tools #turnExportBtn{margin-left:auto;flex:none}
+  .resupply-tools #turnViewSeg{min-width:0;max-width:100%}
+  #turnChecks{margin:0 0 10px;background:var(--surface);border-radius:var(--r);font-size:12px;
+    border:1px solid var(--border);line-height:1.5;color:var(--text-2);overflow-wrap:anywhere}
+  #turnChecks summary{padding:9px 14px;cursor:pointer;color:var(--text-1);font-weight:600}
+  #turnChecks summary span{display:inline-block;margin-left:12px;color:var(--text-2);font-weight:500}
+  #turnChecks .excluded{color:var(--crit-txt);font-weight:650}
+  #turnChecks .checks-body{padding:0 14px 10px}
+  #turnChecks .checks-body b{display:block;margin:6px 0 3px;color:var(--text-1)}
+  #turnChecks ul{margin:0;padding-left:18px}
+  #turnChecks summary:focus-visible{outline:2px solid var(--accent);border-radius:var(--r)}
+  @media(max-width:650px){#turnChecks summary span{display:block;margin:2px 0 0 14px}}
 
   /* ===== Бейджи статуса (никогда только цветом — всегда с текстом) ===== */
   .badge{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;line-height:1.35;
@@ -1831,6 +1848,10 @@
       <span class="count" id="turnCount"></span>
       <button class="btn" id="turnExportBtn">Скачать Excel</button>
     </div>
+    <details id="turnChecks" hidden>
+      <summary></summary>
+      <div class="checks-body"></div>
+    </details>
     <!-- Разбор одного товара: вводим код 1С (или артикул/название) и количество из проформы —
          дашборд отвечает, на сколько месяцев этого хватит и не будет ли разрыва до партии. -->
     <div class="itm-ctl" id="turnItemCtl" hidden>
@@ -2176,7 +2197,7 @@
      scripts/stamp-build.cjs (git-хук) по содержимому файла: изменился расчёт — меняется адрес и build страницы. -->
 <script src="calc/ozon-fin.js?v=02c39a41fd"></script>
 <script src="calc/settlements.js?v=452ba7a2ec"></script>
-<script src="calc/resupply.js?v=c29cb0f813"></script>
+<script src="calc/resupply.js?v=025fa86cd0"></script>
 <script>
 /* =========================================================================
    ФОРМАТ ЧИСЕЛ
@@ -3620,7 +3641,7 @@ function turnHowTo(view,oz,mp){
       "Статус: «Срочно» — на площадке меньше "+RESUP_URGENT_DAYS+" дней; «Подсорт» — меньше "+RESUPPLY_DAYS+"; «Нет на складе» — отгружать нечего.",
       "Свободно к отгрузке = FBS + Склад ШЛП. В резерве 1С товар уже занят. Евросиб остаётся рознице, а Ozon СФО и Ozon ЦФО показывают уже распределённые контейнеры.",
       "Колонка «Приедет» — то, что в дороге К ВАМ: из Китая ~1 мес, заказанное производству ~3 мес до склада. Отгружать это сейчас нельзя.");
-    resupplyReserveWarnings().forEach(s=>notes.push("Перед отгрузкой сверьте остаток в 1С. "+s));
+    notes.push("На каждом складе берём не больше физического остатка. При отрицательном резерве исключаем спорное количество из подсорта. Обычный резерв уже учтён в свободном остатке.");
     return {title:"Как считается подсорт со склада"+(both?"":(O?" — Ozon":" — Wildberries")), steps, notes};
   }
   if(view==="months") return {title:"Как читать историю по месяцам"+mpSuf, steps:[
@@ -3802,14 +3823,14 @@ function renderTruckPlan(rows,filtered){
     const drop=(p.dropped||[]).map(t=>`<div class="tp-truck"><b style="color:var(--bad-txt)">Не едет</b> — ${t.pallets} палл. · ${t.items.length} кодов`
       +`<span class="tp-items">${esc(t.why||("до "+PALLETS_PER_TRUCK+" паллет добить нечем"))}: ${t.items.slice(0,14).map(x=>esc(x.sup)+"×"+x.pal).join(", ")}${t.items.length>14? " …":""}</span></div>`).join("");
     return `<div class="tp-card"><div class="tp-head">${esc(p.wh)} → ${esc(p.dirName||nameMp(p.mp))}</div>`
-      +`<div class="tp-sum">${p.full? `<b>${p.total}</b> паллет · <b>${p.full}</b> ${p.full===1?"машина":"машин"} по ${PALLETS_PER_TRUCK}` : "машин нет"}`
+      +`<div class="tp-sum">${p.full? `<b>${p.total}</b> ${plural(p.total,"паллета","паллеты","паллет")} · <b>${p.full}</b> ${plural(p.full,"машина","машины","машин")} по ${PALLETS_PER_TRUCK}` : "машин нет"}`
       +(p.tailPallets? ` · остаток <b>${p.tailPallets}</b> палл. (на машину не хватает)` : "")
       +(p.droppedPallets? ` · <b style="color:var(--bad-txt)">не едет ${p.droppedPallets}</b> палл. — машину не собрать` : "")
-      +(p.full? ` · ${p.codes} кодов` : "")+`</div>${list}${drop}</div>`;
+      +(p.full? ` · ${p.codes} ${plural(p.codes,"код","кода","кодов")}` : "")+`</div>${list}${drop}</div>`;
   }).join("");
   el.innerHTML=`<div class="tp-title">${plan.length? "План машин · "+PALLETS_PER_TRUCK+" паллет и ≤ "+MAX_CODES_PER_TRUCK+" кодов, один склад → одно направление; добор только от "+TOPUP_MIN_BASE+" паллет базы товаром до "+Math.round(TOPUP_MAX_DAYS/30)+" мес" : "Перемещение между складами"}`
     +(filtered? `<span class="tp-note"> · план по всему подсорту — фильтры таблицы на него не влияют</span>`:"")
-    +`</div><div class="tp-grid">${cards}</div>`;
+    +`</div><div class="tp-grid${plan.length===4?" tp-four":""}">${cards}</div>`;
 }
 /* На ВБ «нужно / отгрузить» зависит от режима: при поставках на FBO (WB_FBO_SUPPLY) это
    needW/shipW, без них — перемещение Евросиб → Нск-1 (moveNeed/move). Одна точка на таблицу,
@@ -3827,19 +3848,42 @@ function resupStatusFor(r){
   if(_appliedMp==="ozon") return r.stO;
   return r.status;
 }
-function resupplyReserveWarnings(){
-  const point=RD?.whHistory?.[RD?.warehouse?.date], warnings=[];
-  for(const [code,row] of Object.entries(point?.reserve||{})){
-    for(const [warehouse,reserve] of Object.entries(row.wh||{})){
-      if(!(reserve<0)) continue;
-      const free=point.bySup?.[code]?.wh?.[warehouse];
-      const balance=Number.isFinite(free)
-        ? "свободно "+fmt(free)+" шт., физический остаток по 1С "+fmt(free+reserve)+" шт."
-        : "свободный и физический остатки требуют уточнения";
-      warnings.push(code+" · "+warehouse+" · резерв "+fmt(reserve)+" шт., "+balance);
+// Проверки привязаны к складу отправления. Берём весь план, даже при пустом результате поиска.
+function resupplyChecks(rows,mp){
+  const issues=[], last=[], reserved=[];
+  const sku=new Map((RD.ozon?.catalog||[]).map(c=>[String(c.sku),c.ozonSku]));
+  let excluded=0;
+  for(const r of rows._allRows||rows){
+    const label=oz=>(oz && sku.get(r.sup)?"Ozon "+sku.get(r.sup)+" · ":"")+"1С "+r.sup;
+    for(const x of r.stockIssues){
+      excluded+=x.excluded;
+      issues.push(label(mp!=="wb")+" · "+x.name+" · свободно по 1С "+fmt(x.raw)+" шт., резерв "+fmt(x.held)+
+        " шт., физически "+fmt(x.physical)+" шт. В подсорте доступно "+fmt(x.available)+" шт.");
+    }
+    for(const w of ["nsk1","shlp"]){
+      const qty=k=>r.D[k].pcs[w]+r.D[k].pal[w]*(k==="wFbo"?r.palWb:r.palOz);
+      const oz=qty("oMsk")+qty("oKzn"), wb=qty("wFbo");
+      if(!(mp==="ozon"?oz:mp==="wb"?wb:oz+wb)) continue;
+      const line=label(oz>0 && mp!=="wb")+" · "+Resupply.RESUP_WH_SHORT[w]+" · "+
+        [wb?"ВБ "+fmt(wb)+" шт.":"",oz?"Ozon "+fmt(oz)+" шт.":""].filter(Boolean).join(", ");
+      if(oz+wb===r.sourceFree[w]) last.push(line);
+      if(r.reserved[w]) reserved.push(line+" В резерве 1С ещё "+fmt(r.reserved[w])+" шт.");
     }
   }
-  return warnings;
+  const count=n=>n+" "+plural(n,"позиция","позиции","позиций");
+  return [
+    {title:"Расхождения в общем запасе FBS и ШЛП", short:excluded?"Исключено "+fmt(excluded)+" шт.":"Проверить остатки", lines:issues, alert:true},
+    {title:"На складе отправления уйдёт весь свободный остаток. Проверьте новые продажи и резервы", short:"Уйдёт весь остаток · "+count(last.length), lines:last},
+    {title:"Проверьте, не оформлен ли уже заказ. Резерв повторно не вычитается", short:"Уже есть резерв · "+count(reserved.length), lines:reserved}
+  ].filter(g=>g.lines.length);
+}
+function renderResupplyChecks(rows,mp){
+  const box=document.getElementById("turnChecks"), groups=resupplyChecks(rows,mp);
+  box.hidden=!groups.length;
+  box.querySelector("summary").innerHTML="Сверить с 1С перед отгрузкой"+groups.map(g=>
+    `<span class="${g.alert?"excluded":""}">${esc(g.short)}</span>`).join("");
+  box.querySelector(".checks-body").innerHTML=groups.map(g=>
+    `<b>${esc(g.title)}</b><ul>${g.lines.map(s=>"<li>"+esc(s)+"</li>").join("")}</ul>`).join("");
 }
 function renderTurnResupply(){
   const tbl=document.getElementById("turnTable");
@@ -3907,16 +3951,14 @@ function renderTurnResupply(){
   wireKpiTips("turnKpis");
   const whDate=(RD&&RD.warehouse&&RD.warehouse.date)? fmtDateLong(RD.warehouse.date) : null;
   document.getElementById("turnCount").textContent = (whDate
-    ? (rows.length+" позиций · склад на "+whDate+" · свободно на FBS и ШЛП "+fmt(whAll)+" шт · база — до "+RESUPPLY_DAYS+" дней, добор машины от "+TOPUP_MIN_BASE+" палл. товаром до "+Math.round(TOPUP_MAX_DAYS/30)+" мес")
+    ? (rows.length+" позиций · склад на "+whDate+" · доступно для подсорта с FBS и ШЛП "+fmt(whAll)+" шт.")
     : (rows.length+" позиций · остатки склада не загружены — показан только дефицит"))
     +" · "+mpTxt;
-  const warnings=resupplyReserveWarnings();
-  if(warnings.length){
-    const warning=document.createElement("strong");
-    warning.style.cssText="display:block;color:var(--crit-txt)";
-    warning.textContent="Перед отгрузкой сверьте остаток в 1С. "+warnings.join(" / ");
-    document.getElementById("turnCount").appendChild(warning);
-  }
+  renderResupplyChecks(allRows,mp);
+  const anyFilter = !!document.getElementById("turnSearch").value.trim()
+    || selCats("turnCat").length>0 || selCats("turnProduct").length>0
+    || Object.keys(turnColFilters).some(k=>turnColFilters[k]&&turnColFilters[k].size);
+  renderTruckPlan(allRows, anyFilter);
   if(!rows.length){ tbl.innerHTML=`<tbody><tr><td class="empty-hint">Нет позиций под текущие фильтры</td></tr></tbody>`; return; }
   let html=`<thead><tr>${thSort("Товар / категория","name",turnSortState,"metric")}`
     +`${thSortF("FBS","whNsk1",turnSortState)}${thSortF("Склад ШЛП","whShlp",turnSortState)}`
@@ -3939,7 +3981,7 @@ function renderTurnResupply(){
       +[["whNsk1","FBS · свободно для ВБ и Ozon"],["whShlp","Склад ШЛП · свободно для ВБ и Ozon"],
         ["whRetail","Склад Евросиб · только розница"],["whOzS","Контейнеры уже назначены на Ozon СФО"],["whOzC","Контейнеры уже назначены на Ozon ЦФО"]]
         .map(([k,tip])=>`<td class="${!r[k]||k==="whRetail"?"d-zero":""}" title="${tip}">${r[k]?fmt(r[k]):"—"}</td>`).join("")
-      +`<td style="font-weight:650" title="Свободно по 1С до сборки машин. FBS и ШЛП общие для обеих площадок.">${fmt(r.have)}</td>`;
+      +`<td style="font-weight:650" title="Доступно до сборки машин с учётом физического остатка. FBS и ШЛП общие для обеих площадок.">${fmt(r.have)}</td>`;
     // под днями — из чего сложилось покрытие: остаток на площадке + то, что уже едет на неё
     if(showW && WB_FBO_SUPPLY) html+=`<td title="Покрытие ВБ FBO = остаток на складах WB + то, что уже уехало на ВБ и ещё не принято (журнал отгрузок). По нему считается, сколько везти: база — до ${RESUPPLY_DAYS} дней. FBS со своих складов показан справочно — он продаётся, но в подсорт на FBO не засчитывается.">${r.wSpd>0? dTxt(r.wDays) : "—"}<span class="sub2 mut">FBO ${fmt(r.wStock)}${r.wTransit?` + <b class="acc">${fmt(r.wTransit)}</b> едет на ВБ`:""} · ${r.wSpd.toLocaleString("ru-RU",{maximumFractionDigits:1})}/дн${(!both&&r.wbFbsFree&&r.wSpd>0)?` · с FBS ${dTxt(r.wDaysAll)} дн`:""}</span></td>`
       +`<td>${r.needW? fmt(r.needW)+" шт" : "—"}</td>`
@@ -3967,11 +4009,6 @@ function renderTurnResupply(){
       +`<td>${resupBadge(st)}</td></tr>`;
   });
   html+="</tbody>"; tbl.innerHTML=html;
-  // пометку про фильтры показываем только когда фильтр реально включён
-  const anyFilter = !!document.getElementById("turnSearch").value.trim()
-    || selCats("turnCat").length>0 || selCats("turnProduct").length>0
-    || Object.keys(turnColFilters).some(k=>turnColFilters[k]&&turnColFilters[k].size);
-  renderTruckPlan(allRows, anyFilter);
 }
 function renderTurnoverSimple(){
   // «Разбор товара» — не таблица, а экран одного кода: сюда его пускать нельзя
@@ -4564,6 +4601,9 @@ function renderTurnoverTab(){
   const itmCtl=document.getElementById("turnItemCtl"), itmBox=document.getElementById("turnItemBox"),
         tblCard=document.getElementById("turnTableCard");
   const isItem = RD && turnView==="item";
+  const isResupply=!!RD && turnView==="resupply";
+  document.querySelector("#tab-turnover .toolbar").classList.toggle("resupply-tools",isResupply);
+  if(!isResupply) document.getElementById("turnChecks").hidden=true;
   if(itmCtl) itmCtl.hidden=!isItem;
   if(itmBox) itmBox.hidden=!isItem;
   if(tblCard) tblCard.hidden=!!isItem;
@@ -4735,7 +4775,8 @@ function exportTurnoverCSV(){
 }
 // Выгрузка подсорта: лист «Как считается» + план отгрузки со склада на обе площадки.
 function exportResupplyXLSX(){
-  let rows=turnFilteredRows(resupplyRows(),null);
+  const allRows=resupplyRows();
+  let rows=turnFilteredRows(allRows,null);
   if(_appliedMp==="wb")   rows=rows.filter(r=>resupNeedW(r)>0||resupShipW(r)>0||r.have>0||r.china>0||r.onOrder>0);
   if(_appliedMp==="ozon") rows=rows.filter(r=>r.needO>0||r.shipO>0||r.have>0||r.china>0||r.onOrder>0);
   rows=sortRows(rows,turnSortState,{ name:r=>r.name, have:r=>r.have,
@@ -4859,7 +4900,10 @@ function exportResupplyXLSX(){
   // лист машин — тоже под выбранную площадку (как таблица и остальные листы):
   // раньше в файл ВБ попадали и машины Озона
   // лист машин — по ВСЕМУ подсорту: это план отгрузки, он не зависит от фильтров таблицы
-  const plan=truckPlan(resupplyRows()).filter(p=>_appliedMp==="all"||p.mp===_appliedMp);
+  for(const group of resupplyChecks(allRows,_appliedMp)){
+    extra.push(["",group.title],...group.lines.map(s=>["•",s]));
+  }
+  const plan=truckPlan(allRows).filter(p=>_appliedMp==="all"||p.mp===_appliedMp);
   const tHead=["Склад","Направление","Машина","Код 1С","Название",
     "Свободно на складе отправления, шт","К отгрузке, шт","Паллет"];
   const tData=[tHead];

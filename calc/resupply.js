@@ -68,6 +68,26 @@
     return {q,shared,sourceFree,wbFree,ozFree,available:wbFree+(extra?q.nsk1:0)};
   }
   function sharedFreeStock(wh,date){ return warehouseStock(wh,date).shared; }
+  // Для отгрузки нельзя обещать больше физического остатка на этом же складе.
+  // Положительный резерв уже вычтен в 1С. Первичный срез и историю не меняем.
+  function shipmentStock(RD,sup){
+    const date=RD.warehouse?.date, free=RD.warehouse?.bySup?.[sup]?.wh||{};
+    const reserve=RD.whHistory?.[date]?.reserve?.[sup]?.wh||{};
+    const safe={...free}, issues=[], reserved={};
+    if(currentWarehouses(date)){
+      for(const name of new Set([...Object.keys(free),...Object.keys(reserve)])){
+        const w=whKey(name);
+        if(!RESUP_WH.includes(w)) continue;
+        const raw=Number(free[name])||0, held=Number(reserve[name])||0;
+        if(held>0) reserved[w]=(reserved[w]||0)+held;
+        if(held>=0 && raw>=0) continue;
+        const physical=raw+held;
+        safe[name]=Math.max(0,Math.min(raw,physical));
+        issues.push({name,raw,held,physical,available:safe[name],excluded:Math.max(0,raw)-safe[name]});
+      }
+    }
+    return {...warehouseStock(safe,date),issues,reserved};
+  }
   // В пути на Ozon = в поставках в пути + max(в заявках, виртуальный склад).
   function ozTransitEff(card, assigned){
   const tot=(card&&card.ozTransit)||0;
@@ -298,7 +318,7 @@
         const w=W[sup]||zero, o=O[sup]||zero;
         const have=wh[sup]||{qty:0,wb:0,oz:0};
         const whB=have.wh||{};
-        const {q:wq,sourceFree,wbFree,ozFree,available:haveTotal}=warehouseStock(whB,date);
+        const {q:wq,sourceFree,wbFree,ozFree,available:haveTotal,issues,reserved}=shipmentStock(RD,sup);
         const whMsk=wq.msk, whNsk1=wq.nsk1, whNsk2=wq.nsk2, whKlin=wq.klin, whOther=wq.other;
         const whOzS=wq.ozsfo, whOzC=wq.ozcfo, whOzAsg=whOzS+whOzC;
         // Розничный резерв (RETAIL_RESERVE, сейчас 0): сначала Евросиб, недостающее — Нск-1
@@ -324,6 +344,7 @@
           wSpd:w.spd, wCov:w.covered, wStock:w.stock, wTransit:w.transit, wDays:w.days,
           oSpd:o.spd, oCov:o.covered, oStock:o.stock, oTransit:o.transit, oDays:o.days,
           have:(split? have.wb+have.oz : haveTotal), haveShip, sourceFree, wbFree, ozFree, whShlp:wq.shlp, retailHold, availNsk1, availNsk2,
+          stockIssues:issues, reserved,
           haveWb:have.wb, haveOz:have.oz, split,
           whBy:whB, whMsk, whNsk:whNsk1+whNsk2, whNsk1, whNsk2, whKlin, whOzS, whOzC, whOzAsg, whOther, whRetail:wq.retail,
           china:(chinaBy[sup]||0), onOrder:(orderBy[sup]||0),
@@ -674,7 +695,7 @@
       resupplyRows, truckItems, packTrucks, truckConsolidate, truckPlanEntry, topUpTrucks, truckFill, truckPlan };
   }
 
-  const api = { create, warehouseStock, sharedFreeStock, currentWarehouses, sourcesFor, whKey, ozTransitEff, buyoutFromFunnel, addDays, resupDirOf,
+  const api = { create, warehouseStock, shipmentStock, sharedFreeStock, currentWarehouses, sourcesFor, whKey, ozTransitEff, buyoutFromFunnel, addDays, resupDirOf,
     RESUPPLY_DAYS, LAUNCH_QTY, NSK2_MIN_TAKE, TOPUP_MIN_BASE, TOPUP_MAX_DAYS, RESUP_URGENT_DAYS, PALLETS_PER_TRUCK,
     MAX_CODES_PER_TRUCK, BUYOUT_HOLD, BUYOUT_WIN, BUYOUT_MIN_ORD, RESUP_WH, RESUP_DIRS, RESUP_OZ, RESUP_DIR_BY,
     RESUP_WH_SHORT, RESUP_RANK };

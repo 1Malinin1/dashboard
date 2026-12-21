@@ -144,6 +144,20 @@ async function checkTrucks(url, dir) {
         if (rv !== (pp[k] || 0)) F('B', k + ' строка=' + rv + ' план=' + (pp[k] || 0)); delete pp[k]; })));
       Object.keys(pp).forEach(k => F('B', 'код плана не в строках ' + k));
       // C — склад: взято ≤ можно, штуки = паллеты × вместимость + штучно
+      // Сверяем независимо от рассчитанных в строке лимитов по каждому исходному складу и коду.
+      if (RD.warehouse.date >= '2026-12-16') for (const r of rows._allRows) {
+        const free=RD.warehouse.bySup?.[r.sup]?.wh || {};
+        const held=RD.whHistory?.[RD.warehouse.date]?.reserve?.[r.sup]?.wh || {};
+        for (const w of ['nsk1','shlp']) {
+          const limit=Object.entries(free).reduce((a,[name,n]) => {
+            if (whKey(name)!==w) return a;
+            return a+Math.max(0,Math.min(n,n+(held[name]||0)));
+          },0);
+          const used=RESUP_DIRS.reduce((s,d)=>s+r.D[d.key].pal[w]*capOf(r,d.key)+r.D[d.key].pcs[w],0);
+          if (r.sourceFree[w]!==limit || used<0 || used+r.hold[w]>limit || used+r.pool[w]!==limit)
+            F('C',r.sup+' '+w+' лимит 1С '+limit+' отгрузка '+used+' остаток '+r.pool[w]+' удержано '+r.hold[w]);
+        }
+      }
       rows.forEach(r => {
         const can = { shlp:r.whShlp, klin:r.whKlin, nsk2:0, nsk1:r.whNsk1, msk:r.whMsk };
         if (Resupply.currentWarehouses(RD.warehouse.date) &&
@@ -231,8 +245,43 @@ async function checkTrucks(url, dir) {
     await page.locator('.tab-btn[data-tab="turnover"]').click();
     await page.locator('#turnViewSeg button[data-view="resupply"]').click();
     for (const mp of ['ozon', 'wb', 'all']) {
+      await page.evaluate(m=>setThemeAttrs(m==='ozon'?'dark':'light'),mp);
       await page.locator('#mpSwitch button[data-mp="' + mp + '"]').click();
       assert.equal(await page.evaluate(() => _appliedMp), mp, 'Площадка для выгрузки');
+      const cards=page.locator('#turnTrucks .tp-card');
+      const before=await cards.allTextContents();
+      assert.equal(before.length,B.xlsxPlan.filter(p=>mp==='all'||p.mp===mp).length,'Плашки машин '+mp);
+      const checks=page.locator('#turnChecks');
+      const checkLines=await checks.locator('li').allTextContents();
+      if (checkLines.length) {
+        assert.ok(await checks.isVisible(),'Скрыты замечания 1С');
+        await checks.locator('summary').click();
+        assert.ok(await checks.locator('li').first().isVisible(),'Нельзя раскрыть проверку остатков');
+      }
+      await page.locator('#turnSearch').fill('нет такого кода 9876543210');
+      assert.ok(await page.locator('#turnTable .empty-hint').isVisible());
+      assert.deepEqual(await cards.allTextContents(),before,'Пустой поиск изменил план '+mp);
+      if(before.length) assert.ok(await page.locator('#turnTrucks .tp-note').isVisible());
+      await page.locator('#turnSearch').fill('');
+      assert.deepEqual(await cards.allTextContents(),before,'Сброс поиска изменил план '+mp);
+      if (checkLines.length) {
+        assert.ok(await checks.locator('li').first().isVisible(),'Потерялось раскрытие после поиска');
+        await checks.locator('summary').click();
+      }
+      for (const width of [1920,1280,820,390]) {
+        await page.setViewportSize({width,height:1000});
+        const layout=await page.evaluate(()=>{
+          const box=s=>document.querySelector(s).getBoundingClientRect();
+          const seg=box('#turnViewSeg'), count=box('#turnCount'), button=box('#turnExportBtn');
+          const inside=[...document.querySelectorAll('#turnViewSeg button,#turnExportBtn,#turnChecks:not([hidden]),#turnTrucks .tp-card,#turnKpis .kpi')].every(el=>{
+            const b=el.getBoundingClientRect();
+            return b.width>0 && b.left>=-1 && b.right<=innerWidth+1 && el.scrollWidth<=el.clientWidth+1;
+          });
+          return {inside,below:count.top>=Math.max(button.bottom,seg.bottom)-1,aligned:Math.abs(seg.top-button.top)<8};
+        });
+        assert.ok(layout.inside && layout.below && (width<1280 || layout.aligned),'Панель подсорта '+mp+' '+width+' '+JSON.stringify(layout));
+      }
+      await page.setViewportSize({width:1500,height:1000});
       UI[mp] = await page.evaluate(() => ({
         trucks: (document.getElementById('turnTrucks') || {}).innerText || '',
         kpi: [...document.querySelectorAll('#turnKpis .kpi')].map(e => e.innerText.replace(/\s+/g, ' ')),
@@ -245,8 +294,13 @@ async function checkTrucks(url, dir) {
       fs.mkdirSync(dest, { recursive: true });
       const file = path.join(dest, 'ft-' + mp + '.xlsx');
       await dl.saveAs(file);
-      UI[mp].xlsx = checkWorkbook(XLSX.readFile(file), mp, B.xlsxPlan, B.rows);
+      const book=XLSX.readFile(file);
+      UI[mp].xlsx = checkWorkbook(book, mp, B.xlsxPlan, B.rows);
+      const notes=XLSX.utils.sheet_to_json(book.Sheets['Как считается'],{header:1}).flat();
+      for(const line of checkLines) assert.ok(notes.includes(line),'Предупреждение отсутствует в Excel '+mp);
     }
+    await page.locator('#turnViewSeg button[data-view="reorder"]').click();
+    assert.ok(await page.locator('#turnChecks').isHidden(),'Замечания подсорта перешли в дозаказ');
 
     // ---- сравнение браузер ↔ скрипт
     const cmp = [];

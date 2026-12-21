@@ -27,7 +27,6 @@ if(!CODE){ console.error('Задайте WB_CODE в окружении для з
   vm.runInContext(fs.readFileSync(path.join(DEC,'wb-data.js'),'utf8')+'\nglobalThis.__RD=REAL_DATA;',c);
   const RD=c.__RD;
   const P=(RD.pallets&&RD.pallets.bySup)||{};
-  const wh=(RD.warehouse&&RD.warehouse.bySup)||{};
   const ozSet=new Set((RD.ozon&&RD.ozon.catalog||[]).map(x=>''+x.sku));
 
   // данные подсорта и продаж — из дашборда, чтобы совпадало один в один
@@ -73,7 +72,7 @@ if(!CODE){ console.error('Задайте WB_CODE в окружении для з
     const v=P[s];
     const hasWb=v&&v.wb>0, hasOz=v&&v.oz>0;
     if(hasWb&&hasOz) return;                       // вместимость есть для обеих площадок
-    const {q,available}=require('../calc/resupply.js').warehouseStock(wh[s]?.wh,RD.warehouse?.date);
+    const {q,available}=require('../calc/resupply.js').shipmentStock(RD,s);
     const S=R.sr[s]||{}, RE=R.res[s]||{};
     // насколько это мешает прямо сейчас
     const why = (RE.need>0 && available>0) ? 'СРОЧНО: нужно везти, но паллета неизвестна'

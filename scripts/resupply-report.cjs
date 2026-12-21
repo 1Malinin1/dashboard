@@ -50,6 +50,10 @@ const BW={wb:RS.buyoutInfo('wb'), ozon:RS.buyoutInfo('ozon')};
 const CL=(RD.ozon&&RD.ozon.clusters)||{}, ASG=RS.ozAssignedBySup();
 const daysOf=(cov,spd)=> spd>0? cov/spd : (cov>0? Infinity : 0);
 const all=RS.resupplyRows();
+for(const r of all._allRows) for(const issue of r.stockIssues){
+  console.log('Сверить в 1С · '+r.sup+' · '+issue.name+' · свободно '+issue.raw+' · резерв '+issue.held+
+    ' · физически '+issue.physical+' · для подсорта '+issue.available+' шт.');
+}
 const plan=all._truckPlan;
 // поля отчёта: «have» — что можно отгрузить (без назначенного на Ozon), «rest» — что останется из него после отгрузки
 // итоги считаются по ПОЛНОМУ списку (`_allRows`): спрос и запас направления — по всем товарам, а не только по тем, где есть что делать
@@ -153,14 +157,15 @@ if(urgent.length){
   if(SC.length){ const wbBy={}; (RD.catalog||[]).forEach(c=>{ const s=(''+(c.supplierCode||'')).trim(); if(s) wbBy[s]=(wbBy[s]||0)+(c.wbStock||0); });
     (RD.shipments||[]).forEach(x=>{ if(x.mp==='wb'&&x.left>0) wbBy[x.sup]=(wbBy[x.sup]||0)+x.left; });
     const ozBy={}; ((RD.ozon&&RD.ozon.catalog)||[]).forEach(c=>{ ozBy[''+c.sku]=(c.ozStock||0)+(c.ozTransit||0); });
-    const wh=(RD.warehouse&&RD.warehouse.bySup)||{};
     console.log('\nЖДУТ, ПОКА КОНЧИТСЯ ДРУГОЙ ТОВАР (ЗАП-23):');
-    SC.forEach(x=>{ const w=wbBy[x.after]||0, o=ozBy[x.after]||0, have=Resupply.warehouseStock(wh[x.code]?.wh,RD.warehouse?.date).available;
+    SC.forEach(x=>{ const w=wbBy[x.after]||0, o=ozBy[x.after]||0, have=Resupply.shipmentStock(RD,x.code).available;
       console.log('  '+(w<=0&&o<=0? '⚠ ПОРА: ' : '  ')+x.code+' после '+x.after+' — у '+x.after+' сейчас ВБ '+w+' шт (с отгрузками в пути) · Ozon '+o+' шт (с путём)'
         +' · у '+x.code+' доступно '+have+' шт'+(w<=0&&o<=0&&have>0? ' → проверьте отгрузку '+x.code : '')); }); } }
 // ---- самопроверка правил ЗАП-13 (печатает только нарушения) ----
 { const bad=[];
   rows.forEach(r=>WH_ORDER.forEach(w=>{ if(r.pool[w]<0) bad.push(r.sup+': склад '+WH_NAME[w]+' ушёл в минус '+r.pool[w]);
+    const sent=DIRS.reduce((n,{key})=>n+r.D[key].pcs[w]+r.D[key].pal[w]*(key==='wFbo'?r.palWb:r.palOz),0);
+    if(sent<0||sent+r.hold[w]>r.sourceFree[w]) bad.push(r.sup+': отгрузка и удержание Ozon превышают доступный запас на '+WH_NAME[w]);
     if(r.hold[w]<0||r.hold[w]>r.pool[w]) bad.push(r.sup+': неверный резерв Ozon на '+WH_NAME[w]); }));
   rows.forEach(r=>{ if(r.shipO+r.shipW>r.have) bad.push(r.sup+': отгрузка '+(r.shipO+r.shipW)+' больше склада '+r.have); });
   plan.forEach(pe=>{
